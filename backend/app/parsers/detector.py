@@ -8,7 +8,20 @@ from app.errors import ErrorCode
 
 logger = logging.getLogger(__name__)
 
-PROXY_SCHEMES = ("ss://", "vmess://", "vless://", "trojan://")
+PROXY_SCHEMES = (
+    "ss://",
+    "vmess://",
+    "vless://",
+    "trojan://",
+    "anytls://",
+    "hysteria://",
+    "hy://",
+    "hysteria2://",
+    "hy2://",
+    "tuic://",
+    "mieru://",
+    "mierus://",
+)
 
 
 def parse_proxy_url_list(lines: list) -> list:
@@ -17,12 +30,24 @@ def parse_proxy_url_list(lines: list) -> list:
     from app.parsers.protocols.vmess import parse_vmess
     from app.parsers.protocols.vless import parse_vless
     from app.parsers.protocols.trojan import parse_trojan
+    from app.parsers.protocols.anytls import parse_anytls
+    from app.parsers.protocols.hysteria import parse_hysteria
+    from app.parsers.protocols.tuic import parse_tuic
+    from app.parsers.protocols.mieru import parse_mieru
 
     parsers = {
         "ss://": parse_ss,
         "vmess://": parse_vmess,
         "vless://": parse_vless,
         "trojan://": parse_trojan,
+        "anytls://": parse_anytls,
+        "hysteria://": parse_hysteria,
+        "hy://": parse_hysteria,
+        "hysteria2://": parse_hysteria,
+        "hy2://": parse_hysteria,
+        "tuic://": parse_tuic,
+        "mieru://": parse_mieru,
+        "mierus://": parse_mieru,
     }
 
     nodes = []
@@ -34,8 +59,11 @@ def parse_proxy_url_list(lines: list) -> list:
         for scheme, parser in parsers.items():
             if line.startswith(scheme):
                 try:
-                    node = parser(line)
-                    nodes.append(node)
+                    parsed = parser(line)
+                    if isinstance(parsed, list):
+                        nodes.extend(parsed)
+                    else:
+                        nodes.append(parsed)
                 except Exception as exc:
                     logger.warning("Failed to parse %s...: %s", line[:40], exc)
                 matched = True

@@ -41,7 +41,7 @@ const tabs = computed(() => [
 const refreshing = ref(false)
 const showAllNodes = ref(false)
 const previewOpen = ref(false)
-const previewYaml = ref('')
+const previewContent = ref('')
 const reset = ref(false)
 const resetDoneUrl = ref<string | null>(null)
 const expModal = ref(false)
@@ -52,6 +52,13 @@ const fullLink = ref<string | null>(null)
 const tokenStatus = computed(() => (conv.value ? tokenStatusOf(conv.value.tokenExpiresAt, conv.value.tokenStatus) : 'active'))
 const sourceNames = computed(() => (conv.value?.sourceSubscriptions || []).map((s) => s.name || t('已删除')))
 const nodeNames = computed(() => conv.value?.sampleNodeNames || [])
+const outputFormatName = computed(() => {
+  const format = conv.value?.outputFormat
+  if (format === 'clash') return 'Clash'
+  if (format === 'sing_box') return 'Sing-Box'
+  return 'Clash Meta / Mihomo / OpenClash'
+})
+const outputFileType = computed(() => conv.value?.outputFormat === 'sing_box' ? 'JSON' : 'YAML')
 
 async function load() {
   loading.value = true
@@ -94,7 +101,7 @@ async function openPreview() {
   }
   try {
     const data = await conversionsApi.preview(id)
-    previewYaml.value = data.yaml
+    previewContent.value = data.content
     previewOpen.value = true
   } catch (e) {
     toast(errorText(e instanceof ApiError ? e.code : undefined), 'error')
@@ -185,6 +192,7 @@ async function confirmDelete() {
         <div class="ttl">
           <div class="row gap-10">
             <h1>{{ conv.name }}</h1>
+            <Badge tone="info">{{ outputFormatName }}</Badge>
             <Badge v-if="conv.lastErrorCode" tone="danger" dot>{{ t('错误') }}</Badge>
             <Badge v-else tone="success" dot>{{ t('正常') }}</Badge>
           </div>
@@ -276,17 +284,17 @@ async function confirmDelete() {
           <!-- yaml tab -->
           <div v-else-if="tab === 'yaml'" class="stack gap-14">
             <div class="row between">
-              <div class="section-title">{{ t('生成的 YAML 配置') }}</div>
+              <div class="section-title">{{ tf('生成的 {type} 配置', { type: outputFileType }) }}</div>
               <div class="row gap-8">
                 <Button size="sm" variant="secondary" :icon="previewOpen ? 'chevDown' : 'eye'" @click="openPreview">
-                  {{ previewOpen ? t('收起预览') : t('预览 YAML') }}
+                  {{ previewOpen ? t('收起预览') : tf('预览 {type}', { type: outputFileType }) }}
                 </Button>
-                <Button size="sm" variant="secondary" icon="download" @click="download">{{ t('下载 YAML') }}</Button>
+                <Button size="sm" variant="secondary" icon="download" @click="download">{{ tf('下载 {type}', { type: outputFileType }) }}</Button>
               </div>
             </div>
-            <YamlView v-if="previewOpen" :code="previewYaml" :style="{ maxHeight: '420px' }" />
+            <YamlView v-if="previewOpen" :code="previewContent" :style="{ maxHeight: '420px' }" />
             <div v-else class="code" :style="{ padding: '28px', textAlign: 'center', color: 'var(--text-tertiary)', fontSize: '13px' }">
-              {{ t('点击「预览 YAML」查看生成的配置内容') }}
+              {{ tf('点击「预览 {type}」查看生成的配置内容', { type: outputFileType }) }}
             </div>
           </div>
 

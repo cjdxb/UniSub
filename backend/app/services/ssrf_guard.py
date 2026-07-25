@@ -23,6 +23,12 @@ _BLOCKED_NETWORKS = [
 
 _BLOCKED_HOSTS = {"localhost"}
 
+# Clash/Mihomo fake-ip mode normally synthesizes addresses from this
+# benchmarking range.  A hostname resolving here is safe to hand back to the
+# local proxy/TUN, but accepting the same range as a literal URL host would
+# unnecessarily expose any real service reachable on that range.
+_FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
+
 
 class SSRFError(Exception):
     """Raised when a URL is blocked by SSRF guard."""
@@ -44,6 +50,22 @@ def _is_blocked_ip(addr: str) -> bool:
     return False
 
 
+def _is_fake_ip(addr: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return False
+    return ip.version == _FAKE_IP_NETWORK.version and ip in _FAKE_IP_NETWORK
+
+
+def _is_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
 def check_url(url: str) -> str:
     """
     Validate a URL against SSRF rules.
@@ -63,6 +85,8 @@ def check_url(url: str) -> str:
     if host.lower() in _BLOCKED_HOSTS:
         raise SSRFError(ErrorCode.BLOCKED_PRIVATE_HOST, f"Host blocked: {host}")
 
+    host_is_ip_literal = _is_ip_literal(host)
+
     # Resolve DNS and check each returned address
     try:
         addrs = socket.getaddrinfo(host, None)
@@ -71,6 +95,11 @@ def check_url(url: str) -> str:
 
     for family, _type, _proto, _cname, sockaddr in addrs:
         ip_str = sockaddr[0]
+        # Fake-IP DNS is only compatible for domain-name URLs.  Keep literal
+        # 198.18.0.0/15 URLs blocked so the exception cannot be used as a
+        # general SSRF bypass.
+        if not host_is_ip_literal and _is_fake_ip(ip_str):
+            continue
         if _is_blocked_ip(ip_str):
             raise SSRFError(
                 ErrorCode.BLOCKED_PRIVATE_HOST,

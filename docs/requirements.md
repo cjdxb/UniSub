@@ -319,9 +319,14 @@ ss://...
 vmess://...
 vless://...
 trojan://...
+anytls://...
+hysteria://...
+hysteria2://...
+tuic://...
+mierus://...
 ```
 
-Clash / Clash Meta / Mihomo 原始订阅中只读取 `proxies` 等节点字段。Sing-box 原始订阅中只读取 `outbounds` 中可转换为代理节点的连接字段。
+Clash / Clash Meta / Mihomo 原始订阅中只读取 `proxies` 等节点字段。Sing-box 原始订阅中只读取 `outbounds` 中可转换为代理节点的连接字段。Clash / Mihomo YAML 来源中的 `ssr` 类型节点会被原样读取并透传到 Clash 系列输出（不做协议参数解析），Sing-box 解析和输出均不支持 `ssr`。
 
 明确不使用的原始订阅内容：
 
@@ -337,19 +342,21 @@ UniSub 最终输出中的分流规则、策略组和模板只能来自系统模�
 
 ### 7.4 协议解析
 
-第一阶段至少支持：
+支持：
 
 - `ss://`
 - `vmess://`
 - `vless://`
 - `trojan://`
-
-后续可扩展支持：
-
-- `ssr://`
+- `anytls://`
 - `hysteria://`
 - `hysteria2://`
 - `tuic://`
+- `mierus://`
+
+可扩展支持：
+
+- `ssr://`
 - `wireguard://`
 
 协议解析后需要提取：
@@ -361,8 +368,15 @@ UniSub 最终输出中的分流规则、策略组和模板只能来自系统模�
 - 密码或 UUID。
 - TLS 配置。
 - SNI。
-- WebSocket / gRPC / Reality 等传输参数。
+- WebSocket / gRPC / HTTP / Reality、Flow、uTLS、ALPN 等传输和 TLS 参数。
 - 其他 Clash / Mihomo 支持的协议参数。
+
+输出平台兼容性：
+
+- Clash Meta / Mihomo 支持上述全部协议。
+- 官方 Sing-box 不支持 Mieru，且不支持 TUIC v4 token 节点；生成 Sing-box
+  配置时必须过滤这些不兼容节点，不得生成无效配置。
+- 传统 Clash 只输出其原生支持的协议。
 
 ### 7.5 多原始订阅合并
 
@@ -387,11 +401,15 @@ UniSub 最终输出中的分流规则、策略组和模板只能来自系统模�
 - 冲突处理可以追加订阅名、序号或短后缀，但应尽量少改动未冲突节点名称。
 - 最终生成配置中的 `proxies`、`proxy-groups` 和 `rules` 引用必须使用冲突处理后的唯一节点名称。
 
-### 7.6 生成 OpenClash / Mihomo 配置
+### 7.6 生成多平台输出配置
 
-系统将合并后的节点转换为 OpenClash / Clash / Clash Meta / Mihomo 兼容 YAML。
+用户创建输出订阅时必须选择目标平台：
 
-输出结构应至少包含：
+- Clash：生成传统 Clash YAML，并过滤客户端不支持的节点类型。
+- Clash Meta / Mihomo / OpenClash：生成支持 VLESS、Reality 等扩展的 YAML。
+- Sing-Box：生成 JSON 配置，将节点、策略组和兼容的 Clash 分流规则转换为 Sing-Box 结构。
+
+Clash 系列输出结构应至少包含：
 
 ```yaml
 mixed-port: 7890
@@ -410,7 +428,7 @@ rules: []
 - 当前用户选择的订阅规则。
 - 当前用户的节点过滤和重命名配置。
 - 当前输出订阅的自动重命名节点配置。
-- 系统输出模板。
+- 目标平台对应的系统输出模板。
 - 默认策略组模板。
 
 ### 7.7 生成订阅链接
@@ -463,8 +481,9 @@ GET /sub/{token}
 
 校验通过后，根据缓存策略处理：
 
-- 缓存未过期时，直接返回上一次成功生成的 YAML。
-- 缓存已过期时，重新拉取输出订阅绑定的所有原始机场订阅并重新转换。
+- 输出订阅缓存启用且未过期时，直接返回缓存结果。
+- 输出订阅缓存禁用、未命中或过期时，进入生成程序。
+- 生成时先读取每个原始订阅独立的节点缓存，仅在节点缓存未命中时拉取并解析对应原始订阅。
 - 重新转换时继续使用每个原始订阅各自保存的 User Agent 配置。
 - 重新转换时继续只提取原始订阅中的节点连接信息，不使用原始订阅中的分流规则。
 - 重新转换时继续应用输出订阅保存的原始订阅选择范围和自动重命名节点设置。
@@ -472,7 +491,7 @@ GET /sub/{token}
 - 刷新失败且允许回退时，返回上一次成功生成的 YAML，并记录错误。
 - 刷新失败且不允许回退时，返回错误。
 
-后台应可配置缓存有效期和失败回退策略。
+后台应可配置 0–86400 秒的输出缓存有效期（0 表示禁用）和失败回退策略。每个原始订阅允许用户配置 600–604800 秒的节点缓存有效期，默认 86400 秒。
 
 ## 9. 节点过滤与重命名
 
@@ -587,7 +606,7 @@ proxy-groups:
 
 ### 11.1 系统模板管理
 
-管理员可以编辑基础 YAML 输出模板。
+管理员可以分别编辑 Clash、Clash Meta 和 Sing-Box 的基础输出模板，各平台模板独立保存。
 
 模板可包含：
 
@@ -602,14 +621,16 @@ proxy-groups:
 
 要求：
 
-- 保存前校验 YAML 语法。
+- Clash / Clash Meta 模板保存前校验 YAML 语法。
+- Sing-Box 模板保存前校验 JSON 语法。
 - 校验策略组引用关系。
-- 支持使用示例节点生成预览 YAML。
+- 支持使用示例节点生成对应平台的配置预览。
 
 ### 11.2 系统设置
 
 后台应支持配置：
 
+- 网站对外访问地址（含 `http://` 或 `https://` 的域名/IP，可带端口）；设置后统一用于生成订阅链接等外部地址，未设置时使用当前请求的 `http(s)://host`。
 - 缓存有效期。
 - 请求超时时间。
 - 最大订阅大小。
@@ -913,7 +934,7 @@ POST /api/source-subscriptions
 GET /api/source-subscriptions/{id}
 PUT /api/source-subscriptions/{id}
 DELETE /api/source-subscriptions/{id}
-POST /api/source-subscriptions/{id}/test-fetch
+POST /api/source-subscriptions/{id}/refresh
 ```
 
 创建或更新请求：
@@ -921,8 +942,9 @@ POST /api/source-subscriptions/{id}/test-fetch
 ```json
 {
   "name": "订阅名A",
-  "subscriptionUrl": "https://example.com/api/v1/client/subscribe?token=xxx",
-  "userAgent": null
+  "url": "https://example.com/api/v1/client/subscribe?token=xxx",
+  "userAgent": null,
+  "nodeCacheTtlSeconds": 86400
 }
 ```
 
@@ -947,11 +969,14 @@ POST /api/conversions
 ```json
 {
   "name": "我的合并订阅",
-  "sourceSubscriptionIds": ["src_123", "src_456"],
+  "sourceIds": ["src_123", "src_456"],
   "ruleId": "rule_123",
-  "autoRenameNodes": true
+  "autoRenameNodes": true,
+  "outputFormat": "sing_box"
 }
 ```
+
+说明：字段名为 `sourceIds`（实际接口实现），并需指定 `outputFormat`（`clash` / `clash_meta` / `sing_box`）。
 
 响应：
 
@@ -1145,9 +1170,11 @@ id
 user_id
 name
 rule_id
-source_subscription_ids
 auto_rename_nodes
+output_format
 token_hash
+token_plain
+token_display
 token_expires_at
 node_count
 last_yaml
@@ -1158,19 +1185,22 @@ last_error_key
 last_error_params
 last_error_message
 token_rotated_at
+status
 created_at
 updated_at
 ```
 
 说明：
 
-- token 建议优先只存 hash，不存明文 token；如需支持转换详情页再次复制完整订阅链接，应使用加密保存 token 明文或其他等效安全方案，且不得在列表、日志或普通页面文本中展示完整 token。
+- 第一版最终方案确认 token 同时保存 `token_hash`（用于校验）与 `token_plain`（明文，用于详情页后续再次复制完整订阅链接），无需额外加密；`token_display` 保存脱敏展示值。不得在列表、日志或普通页面文本中展示完整 token，仅复制、创建和重置流程可返回完整值。详见技术设计文档「已确认技术约束」。
 - 创建或重置 token 时，可以向用户明文展示一次完整订阅链接；转换详情页后续只展示脱敏链接，但复制操作可以复制完整订阅链接。
 - 查询列表时只能展示脱敏 token。
-- `source_subscription_ids` 保存本输出订阅选择合并的原始订阅 ID 列表。
+- 本输出订阅选择合并的原始订阅通过独立关联表（`conversion_sources`）保存，而不是本表内的 JSON 数组字段。
+- `output_format` 表示目标输出平台，取值 `clash` / `clash_meta` / `sing_box`。
 - `auto_rename_nodes` 表示该输出订阅是否启用 `订阅名-节点名称` 自动重命名。
 - `last_error_key` 用于前端多语言展示，`last_error_params` 保存安全的插值参数。
 - `last_error_message` 仅作为脱敏后的内部排查摘要，不作为前端展示文案。
+- `status` 表示输出订阅状态（`active` / `deleted` / `disabled`）。
 
 ### 18.5 user_settings
 
@@ -1251,7 +1281,7 @@ created_at
 - 拉取并解析 Base64 协议列表、Clash、Clash Meta、Mihomo、Sing-box 原始订阅。
 - 只从原始订阅中提取节点连接信息，不使用原始订阅中的分流规则。
 - 解析 `ss` / `vmess` / `vless` / `trojan`。
-- 生成 OpenClash / Mihomo YAML。
+- 根据输出订阅选择生成 Clash、Clash Meta / Mihomo YAML 或 Sing-Box JSON。
 - 默认策略组模板。
 - 节点过滤和重命名。
 - 多订阅合并时支持按 `订阅名-节点名称` 自动重命名。

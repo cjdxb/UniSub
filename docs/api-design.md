@@ -96,7 +96,7 @@ Web 管理接口统一使用：
 | `UNAUTHORIZED` | 401 | 未登录 |
 | `FORBIDDEN` | 403 | 无权访问 |
 | `NOT_FOUND` | 404 | 资源不存在或无权访问 |
-| `VALIDATION_FAILED` | 400 | 请求参数错误 |
+| `VALIDATION_FAILED` | 422 | 请求参数错误（Pydantic 校验失败） |
 | `CONFIG_VALIDATION_FAILED` | 400 | 规则或模板校验失败 |
 | `SERVER_ERROR` | 500 | 服务端错误 |
 
@@ -109,6 +109,7 @@ INVALID_URL
 BLOCKED_PRIVATE_HOST
 FETCH_TIMEOUT
 FETCH_FAILED
+FETCH_TOO_LARGE
 INVALID_BASE64
 UNSUPPORTED_SUBSCRIPTION_FORMAT
 EMPTY_SUBSCRIPTION
@@ -119,6 +120,8 @@ UNSUPPORTED_PROTOCOL
 PARTIAL_PARSE_FAILED
 YAML_GENERATE_FAILED
 ```
+
+说明：当前实现中 `messageKey` 的命名风格尚不统一——部分接口（如规则、模板校验）使用固定 camelCase key（如 `errors.configValidationFailed`），部分接口（如原始订阅拉取、订阅转换相关错误）使用 `f"errors.{code.lower()}"` 动态拼接，产出 snake_case key（如 `errors.fetch_timeout`），个别分支甚至直接把后端异常原文透出为 `messageKey`。前端渲染时需要兼容这几种命名风格，后续如统一收敛，应在此更新。
 
 ### 1.6 敏感信息返回原则
 
@@ -151,12 +154,7 @@ GET /api/i18n/config
     "siteName": "UniSub",
     "siteSubtitle": "订阅转换工具",
     "defaultLocale": "zh-CN",
-    "supportedLocales": [
-      {
-        "code": "zh-CN",
-        "nameKey": "locales.zhCN"
-      }
-    ]
+    "supportedLocales": ["zh-CN"]
   }
 }
 ```
@@ -165,8 +163,8 @@ GET /api/i18n/config
 
 - 登录页也需要调用该接口。
 - `siteName` / `siteSubtitle` 由管理员在系统设置中维护，用于登录页、侧边栏和浏览器标题等品牌展示。
-- `nameKey` 由前端按当前语言渲染。
-- 前端语言选择优先级：用户设置、本地语言选择、浏览器 `Accept-Language`、系统默认语言。
+- `supportedLocales` 为语言代码字符串数组，前端目前内置 `zh-CN` / `en` 两套文案，语言名称由前端本地渲染，不依赖后端下发的翻译 key。
+- 前端语言选择优先级：用户设置、本地语言选择、浏览器 `Accept-Language`、系统默认语言（详见交互设计文档中关于前端当前实现的说明）。
 
 ## 3. 认证接口
 
@@ -194,8 +192,7 @@ POST /api/auth/login
     "user": {
       "id": "usr_xxx",
       "username": "admin",
-      "role": "admin",
-      "locale": "zh-CN"
+      "role": "admin"
     }
   }
 }
@@ -218,7 +215,8 @@ POST /api/auth/login
 说明：
 
 - 失败时不区分用户名不存在或密码错误。
-- 连续失败限制需要后端实现，前端禁用只是体验层。
+- 连续失败限制需要后端实现，前端禁用只是体验层；当前版本后端和前端均未实现连续失败限制。
+- `user` 对象当前不含 `locale` 字段（`users` 表没有该列），用户界面语言保存在 `user_settings.locale`，需要单独调用 `GET /api/user/settings` 获取。
 
 ## 3.2 退出登录
 
@@ -250,8 +248,7 @@ GET /api/auth/me
     "user": {
       "id": "usr_xxx",
       "username": "admin",
-      "role": "admin",
-      "locale": "zh-CN"
+      "role": "admin"
     }
   }
 }
@@ -311,7 +308,6 @@ GET /api/source-subscriptions
         "lastFetchAt": null,
         "lastErrorCode": null,
         "lastErrorKey": null,
-        "lastErrorParams": null,
         "createdAt": "2026-06-02T00:00:00Z",
         "updatedAt": "2026-06-02T00:00:00Z"
       }
@@ -339,8 +335,9 @@ POST /api/source-subscriptions
 ```json
 {
   "name": "订阅名A",
-  "subscriptionUrl": "https://example.com/api/v1/client/subscribe?token=xxx",
-  "userAgent": null
+  "url": "https://example.com/api/v1/client/subscribe?token=xxx",
+  "userAgent": null,
+  "nodeCacheTtlSeconds": 86400
 }
 ```
 
@@ -362,9 +359,10 @@ POST /api/source-subscriptions
 校验：
 
 - `name` 必填，1-64 字符。
-- 同用户下 `name` 唯一。
-- `subscriptionUrl` 必填，仅允许 `http` / `https`。
+- `url` 必填，仅允许 `http` / `https`。
 - 后端必须执行 SSRF 基础校验，完整拉取前仍需再次校验。
+
+说明：当前实现未对同用户下 `name` 做唯一性校验，允许重名。
 
 ## 5.3 获取原始订阅详情
 
@@ -385,8 +383,7 @@ GET /api/source-subscriptions/{id}
     "enabled": true,
     "lastFetchAt": "2026-06-02T00:00:00Z",
     "lastErrorCode": null,
-    "lastErrorKey": null,
-    "lastErrorParams": null
+    "lastErrorKey": null
   }
 }
 ```
@@ -394,6 +391,7 @@ GET /api/source-subscriptions/{id}
 说明：
 
 - 编辑时不回显完整 URL。
+- 当前实现响应中不包含 `lastErrorParams` 字段（模型已预留该列，但序列化时尚未输出）。
 
 ## 5.4 更新原始订阅
 
@@ -406,15 +404,16 @@ PUT /api/source-subscriptions/{id}
 ```json
 {
   "name": "订阅名A",
-  "subscriptionUrl": "https://example.com/new-subscribe?token=xxx",
-  "userAgent": "Clash Verge/1.0"
+  "url": "https://example.com/new-subscribe?token=xxx",
+  "userAgent": "Clash Verge/1.0",
+  "nodeCacheTtlSeconds": 86400
 }
 ```
 
 说明：
 
-- `subscriptionUrl` 可选。
-- 若不传 `subscriptionUrl`，表示不修改原 URL。
+- `url` 可选。
+- 若不传 `url`，表示不修改原 URL。
 - 若传入空字符串，按参数错误处理。
 
 成功响应同详情。
@@ -439,10 +438,10 @@ DELETE /api/source-subscriptions/{id}
 - 若该订阅被输出订阅引用，后端可返回受影响输出订阅信息，也可允许删除后让后续刷新失败。
 - 第一版建议返回受影响信息给前端提示。
 
-## 5.6 测试拉取
+## 5.6 强制刷新节点
 
 ```http
-POST /api/source-subscriptions/{id}/test-fetch
+POST /api/source-subscriptions/{id}/refresh
 ```
 
 成功：
@@ -451,8 +450,8 @@ POST /api/source-subscriptions/{id}/test-fetch
 {
   "success": true,
   "data": {
-    "format": "Clash YAML",
     "nodeCount": 20,
+    "types": ["ss", "vless"],
     "sampleNodeNames": ["香港 01", "日本 02"]
   }
 }
@@ -487,9 +486,10 @@ POST /api/conversions
 ```json
 {
   "name": "我的合并订阅",
-  "sourceSubscriptionIds": ["src_123", "src_456"],
+  "sourceIds": ["src_123", "src_456"],
   "ruleId": "rule_123",
-  "autoRenameNodes": true
+  "autoRenameNodes": true,
+  "outputFormat": "sing_box"
 }
 ```
 
@@ -504,7 +504,8 @@ POST /api/conversions
     "subscriptionUrlMasked": "https://example.com/sub/****abcd",
     "nodeCount": 20,
     "sampleNodeNames": ["订阅名A-香港 01", "订阅名B-日本 02"],
-    "tokenExpiresAt": "2026-08-31T00:00:00Z"
+    "tokenExpiresAt": "2026-08-31T00:00:00Z",
+    "outputFormat": "sing_box"
   }
 }
 ```
@@ -513,6 +514,7 @@ POST /api/conversions
 
 - 创建成功时允许返回完整订阅链接。
 - 后端必须校验 source 和 rule 是否属于当前用户或为系统规则。
+- `outputFormat` 必填，可选 `clash`、`clash_meta`、`sing_box`。
 - 当前版本部分原始订阅失败时整体创建失败。
 
 ## 6.2 获取输出订阅列表
@@ -540,8 +542,8 @@ GET /api/conversions
         "ruleId": "rule_123",
         "ruleName": "默认规则",
         "autoRenameNodes": true,
+        "outputFormat": "sing_box",
         "nodeCount": 20,
-        "tokenStatus": "active",
         "tokenDisplay": "****abcd",
         "subscriptionUrlMasked": "https://example.com/sub/****abcd",
         "tokenExpiresAt": "2026-08-31T00:00:00Z",
@@ -549,7 +551,6 @@ GET /api/conversions
         "lastRefreshAt": "2026-06-02T00:00:00Z",
         "lastErrorCode": null,
         "lastErrorKey": null,
-        "lastErrorParams": null,
         "status": "active"
       }
     ],
@@ -563,6 +564,7 @@ GET /api/conversions
 说明：
 
 - 列表不返回完整订阅链接。
+- 当前实现响应中不含 `tokenStatus`、`lastErrorParams` 字段；前端根据 `tokenExpiresAt` 自行计算 token 状态（有效 / 即将过期 / 已过期）。
 
 ## 6.3 获取输出订阅详情
 
@@ -583,16 +585,15 @@ GET /api/conversions/{id}
         "id": "src_123",
         "name": "订阅名A",
         "lastErrorCode": null,
-        "lastErrorKey": null,
-        "lastErrorParams": null
+        "lastErrorKey": null
       }
     ],
     "ruleId": "rule_123",
     "ruleName": "默认规则",
     "autoRenameNodes": true,
+    "outputFormat": "sing_box",
     "nodeCount": 20,
     "sampleNodeNames": ["订阅名A-香港 01"],
-    "tokenStatus": "active",
     "tokenDisplay": "****abcd",
     "subscriptionUrlMasked": "https://example.com/sub/****abcd",
     "tokenExpiresAt": "2026-08-31T00:00:00Z",
@@ -600,7 +601,6 @@ GET /api/conversions/{id}
     "lastRefreshAt": "2026-06-02T00:00:00Z",
     "lastErrorCode": null,
     "lastErrorKey": null,
-    "lastErrorParams": null,
     "status": "active"
   }
 }
@@ -610,6 +610,7 @@ GET /api/conversions/{id}
 
 - 详情页常规加载不返回完整订阅链接。
 - 复制完整链接使用单独接口。
+- 当前实现响应中不含 `tokenStatus`、`lastErrorParams` 字段；前端根据 `tokenExpiresAt` 自行计算 token 状态。
 
 ## 6.4 获取完整订阅链接
 
@@ -646,9 +647,10 @@ PUT /api/conversions/{id}
 ```json
 {
   "name": "我的合并订阅",
-  "sourceSubscriptionIds": ["src_123", "src_456"],
+  "sourceIds": ["src_123", "src_456"],
   "ruleId": "rule_123",
   "autoRenameNodes": true,
+  "outputFormat": "clash_meta",
   "refreshNow": false
 }
 ```
@@ -691,7 +693,7 @@ POST /api/conversions/{id}/refresh
 
 失败时返回转换错误码。
 
-## 6.7 预览 YAML
+## 6.7 预览输出配置
 
 ```http
 GET /api/conversions/{id}/preview
@@ -703,7 +705,8 @@ GET /api/conversions/{id}/preview
 {
   "success": true,
   "data": {
-    "yaml": "mixed-port: 7890\nallow-lan: true\n..."
+    "content": "{\n  \"outbounds\": []\n}",
+    "outputFormat": "sing_box"
   }
 }
 ```
@@ -713,7 +716,7 @@ GET /api/conversions/{id}/preview
 - 若系统设置关闭预览，返回 `FORBIDDEN`。
 - 只能预览当前用户自己的输出订阅。
 
-## 6.8 下载 YAML
+## 6.8 下载输出配置
 
 ```http
 GET /api/conversions/{id}/download
@@ -722,13 +725,14 @@ GET /api/conversions/{id}/download
 成功时返回文件：
 
 ```http
-Content-Type: application/x-yaml
-Content-Disposition: attachment; filename="my-subscription.yaml"
+Content-Type: application/json
+Content-Disposition: attachment; filename="my-subscription.json"
 ```
 
 说明：
 
 - 若系统设置关闭下载，返回 `FORBIDDEN`。
+- Clash / Clash Meta 返回 YAML，Sing-Box 返回 JSON。
 
 ## 6.9 重置 token
 
@@ -740,7 +744,7 @@ POST /api/conversions/{id}/rotate-token
 
 ```json
 {
-  "tokenExpiresAt": "2026-08-31T00:00:00Z"
+  "tokenDays": 90
 }
 ```
 
@@ -760,6 +764,7 @@ POST /api/conversions/{id}/rotate-token
 
 说明：
 
+- 请求体使用 `tokenDays`（自当前时间起的有效天数，整数），不传或传 `null` 表示永不过期；接口不接受 `tokenExpiresAt` 绝对时间。
 - 旧 token 立即失效。
 - 成功时允许返回完整新订阅链接。
 
@@ -773,7 +778,7 @@ PUT /api/conversions/{id}/token-expiration
 
 ```json
 {
-  "tokenExpiresAt": "2026-08-31T00:00:00Z"
+  "tokenDays": 90
 }
 ```
 
@@ -791,8 +796,8 @@ PUT /api/conversions/{id}/token-expiration
 
 说明：
 
+- 请求体使用 `tokenDays`（自当前时间起的有效天数，整数），不传或传 `null` 表示永不过期；接口不接受 `tokenExpiresAt` 绝对时间。
 - 不得超过系统设置中的 token 最大有效期。
-- 若系统允许永不过期，可传 `null`。
 
 ## 6.11 删除输出订阅
 
@@ -859,6 +864,7 @@ GET /sub/{token}
 HTTP/1.1 200 OK
 Content-Type: application/x-yaml
 Content-Disposition: attachment; filename="subscription.yaml"
+X-UniSub-Output-Format: clash_meta
 ```
 
 Body：
@@ -881,9 +887,10 @@ HTTP/1.1 403 Forbidden
 说明：
 
 - 403 响应不得泄露 token 是否曾存在、用户信息或原始订阅 URL。
-- 缓存未过期时返回 `last_yaml`。
-- 缓存过期时请求时刷新。
-- 刷新失败且允许回退时返回旧 YAML，可附加响应头 `X-Cache: stale`。
+- 输出订阅缓存启用且未过期时直接返回缓存内容。
+- 输出订阅缓存禁用、未命中或过期时进入生成程序；生成程序优先使用每个原始订阅独立的节点缓存。
+- 成功响应附加 `X-UniSub-Output-Format` 响应头，标注实际输出格式（`clash` / `clash_meta` / `sing_box`）。
+- 刷新失败且允许回退时返回旧 YAML；当前实现暂未附加 `X-Cache: stale` 一类标记响应头，客户端无法从响应本身区分新鲜内容与回退内容。
 - 刷新失败且不允许回退时返回 502。
 
 ## 8. 订阅规则接口
@@ -906,16 +913,22 @@ GET /api/rules
       {
         "id": "rule_sys",
         "name": "系统默认规则",
+        "content": "rules:\n  - MATCH,节点选择",
         "isSystem": true,
         "isDefault": true,
         "enabled": true,
         "createdAt": "2026-06-02T00:00:00Z",
         "updatedAt": "2026-06-02T00:00:00Z"
       }
-    ]
+    ],
+    "page": 1,
+    "pageSize": 20,
+    "total": 1
   }
 }
 ```
+
+说明：当前实现列表项与详情共用同一序列化逻辑，列表项也包含完整 `content` 字段，并统一带分页信息。
 
 ## 8.2 创建规则
 
@@ -1006,7 +1019,7 @@ DELETE /api/rules/{id}
 }
 ```
 
-若正在被使用：
+若正在被使用（HTTP 409）：
 
 ```json
 {
@@ -1175,6 +1188,8 @@ GET /api/user/settings
 }
 ```
 
+说明：实际响应中还会额外返回 `id`、`userId`、`createdAt`、`updatedAt` 字段（本文档为简洁未列出）。
+
 ## 9.2 更新用户设置
 
 ```http
@@ -1214,10 +1229,9 @@ PUT /api/user/settings
 
 校验：
 
-- 关键词长度 1-32 字符。
-- 排除关键词最多 50 个。
-- 保留关键词最多 50 个。
-- 默认规则必须是系统规则或当前用户自己的规则。
+- 默认规则必须是系统规则或当前用户自己的规则（当前已在后端实现）。
+
+说明：关键词长度 1–32 字符、排除/保留关键词各最多 50 个属于前端表单层面的限制建议，当前后端 `UpdateUserSettingsSchema` 尚未对关键词数量和长度做强制校验。
 
 ## 10. 管理接口
 
@@ -1235,6 +1249,7 @@ GET /api/admin/system-rules
 {
   "success": true,
   "data": {
+    "id": "rule_sys",
     "content": "rules:\n  - MATCH,节点选择",
     "updatedAt": "2026-06-02T00:00:00Z"
   }
@@ -1282,8 +1297,10 @@ POST /api/admin/system-rules/preview
 
 ## 10.5 获取系统输出模板
 
+系统按 `clash` / `clash_meta` / `sing_box` 三个平台分别保存独立模板，需要通过 `platform` query 参数指定（缺省时使用默认平台）。
+
 ```http
-GET /api/admin/template
+GET /api/admin/template?platform=clash_meta
 ```
 
 成功：
@@ -1293,6 +1310,7 @@ GET /api/admin/template
   "success": true,
   "data": {
     "content": "mixed-port: 7890\nallow-lan: true\n...",
+    "outputFormat": "clash_meta",
     "updatedAt": "2026-06-02T00:00:00Z"
   }
 }
@@ -1304,10 +1322,11 @@ GET /api/admin/template
 PUT /api/admin/template
 ```
 
-请求：
+请求需要带 `outputFormat` 指定所更新的平台：
 
 ```json
 {
+  "outputFormat": "clash_meta",
   "content": "mixed-port: 7890\nallow-lan: true\n..."
 }
 ```
@@ -1327,15 +1346,16 @@ PUT /api/admin/template
 POST /api/admin/template/validate
 ```
 
-请求：
+请求同样需要带 `outputFormat`：
 
 ```json
 {
-  "content": "mixed-port: 7890\nallow-lan: true\n..."
+  "outputFormat": "sing_box",
+  "content": "{\"outbounds\": []}"
 }
 ```
 
-响应格式同规则校验。
+说明：`outputFormat=sing_box` 校验 JSON 语法，`clash` / `clash_meta` 校验 YAML 语法。响应格式同规则校验。
 
 ## 10.8 预览系统输出模板
 
@@ -1343,16 +1363,19 @@ POST /api/admin/template/validate
 POST /api/admin/template/preview
 ```
 
-响应：
+请求同样需要带 `outputFormat`。响应：
 
 ```json
 {
   "success": true,
   "data": {
-    "yaml": "mixed-port: 7890\n..."
+    "content": "mixed-port: 7890\n...",
+    "outputFormat": "clash_meta"
   }
 }
 ```
+
+说明：字段名为 `content`（不是 `yaml`），`outputFormat=sing_box` 时返回 JSON 字符串。
 
 ## 10.9 获取系统设置
 
@@ -1368,7 +1391,8 @@ GET /api/admin/settings
   "data": {
     "siteName": "UniSub",
     "siteSubtitle": "订阅转换工具",
-    "cacheTtlMinutes": 60,
+    "siteUrl": "",
+    "outputCacheTtlSeconds": 86400,
     "requestTimeoutSeconds": 15,
     "maxSubscriptionSizeMb": 5,
     "maxNodeCount": 500,
@@ -1383,6 +1407,8 @@ GET /api/admin/settings
 }
 ```
 
+说明：`siteUrl` 为网站对外访问地址，留空时使用当前请求的 `http(s)://host`。
+
 ## 10.10 更新系统设置
 
 ```http
@@ -1395,7 +1421,8 @@ PUT /api/admin/settings
 {
   "siteName": "UniSub",
   "siteSubtitle": "订阅转换工具",
-  "cacheTtlMinutes": 60,
+  "siteUrl": "",
+  "outputCacheTtlSeconds": 86400,
   "requestTimeoutSeconds": 15,
   "maxSubscriptionSizeMb": 5,
   "maxNodeCount": 500,
@@ -1444,12 +1471,11 @@ GET /api/admin/conversions
           "username": "admin"
         },
         "nodeCount": 20,
-        "tokenStatus": "active",
+        "outputFormat": "sing_box",
         "tokenDisplay": "****abcd",
         "lastSuccessAt": "2026-06-02T00:00:00Z",
         "lastErrorCode": null,
         "lastErrorKey": null,
-        "lastErrorParams": null,
         "status": "active"
       }
     ],
@@ -1463,6 +1489,7 @@ GET /api/admin/conversions
 说明：
 
 - 管理端列表也不得返回完整 token 或完整原始订阅 URL。
+- 当前实现响应中不含 `tokenStatus`、`lastErrorParams` 字段，多返回一个 `outputFormat` 字段。
 
 ## 10.12 管理员获取完整订阅链接
 

@@ -21,7 +21,8 @@ flowchart LR
   Client["Clash / Mihomo / OpenClash 客户端"] --> SubApi["GET /sub/{token}"]
   SubApi --> Api
   Api --> DB["关系型数据库"]
-  Api --> Cache["订阅 YAML 缓存"]
+  Api --> OutputCache["Redis 输出订阅缓存"]
+  Api --> NodeCache["Redis 原始节点缓存"]
   Api --> Fetcher["安全拉取模块"]
   Fetcher --> Remote["原始机场订阅 URL"]
   Api --> Converter["解析 / 合并 / 生成模块"]
@@ -34,7 +35,8 @@ flowchart LR
 - 客户端订阅拉取接口 `/sub/{token}` 不依赖登录态，只校验订阅 token。
 - 原始订阅 URL 加密存储，业务接口和日志不暴露完整 URL。
 - 订阅转换以“输出订阅配置”为核心：保存选中的原始订阅、规则、自动重命名配置、token 和最近一次成功生成的 YAML。
-- `/sub/{token}` 根据缓存策略决定直接返回缓存，还是重新拉取并转换。
+- `/sub/{token}`、预览和下载接口优先读取输出缓存；未命中时进入生成程序。
+- 生成程序逐个读取原始订阅的节点缓存；只有节点缓存未命中时才拉取并解析对应原始订阅。
 
 ## 3. 技术栈建议
 
@@ -212,7 +214,7 @@ backend/
 
 - 不在日志记录完整 URL、完整 token、敏感 query。
 - User Agent 只在请求层使用，错误日志中截断或脱敏。
-- 响应体使用流式读取，超过大小立即中断。
+- 响应体大小限制：优先通过 `Content-Length` 响应头做前置判断；当前实现（`safe_fetcher.py`）未启用流式读取，会先完整下载响应体到内存后再校验实际字节数是否超限，因此对未提供 `Content-Length` 的响应，超限拦截发生在下载完成之后而非边读边中断。后续如需严格边读边中断，需要改为流式读取。
 
 ### 5.5 订阅格式识别与节点提取
 
@@ -223,7 +225,7 @@ backend/
 3. 尝试按明文协议 URL 列表解析。
 4. 尝试 Base64 解码后再按协议 URL 列表解析。
 
-节点统一转换为内部结构：
+节点统一转换为内部结构（普通 dict，非独立类）：
 
 ```text
 ProxyNode
@@ -241,14 +243,24 @@ ProxyNode
   grpc_opts
   reality_opts
   raw
+  sing_box_raw    # 仅当节点来自 Sing-box JSON 解析时存在，其余来源不含该 key
 ```
 
-第一阶段协议支持：
+协议支持：
 
 - `ss://`
 - `vmess://`
 - `vless://`
 - `trojan://`
+- `anytls://`
+- `hysteria://` / `hy://`
+- `hysteria2://` / `hy2://`
+- `tuic://`
+- `mierus://`
+
+说明：检测器同时注册了 `mieru://` 前缀，但解析函数会主动拒绝该前缀（提示改用 `mierus://`），因此 `mieru://` 链接会被识别为已知协议但解析失败、节点被丢弃，实际可用的只有 `mierus://`。
+
+此外，Clash / Mihomo YAML 解析器和 Clash 系列输出格式还额外支持 `ssr` 类型节点的原样读取与透传（不做协议参数解析，仅保留原始字段），Sing-box 解析与输出均不支持 `ssr`。
 
 明确忽略：
 
@@ -268,28 +280,28 @@ ProxyNode
 4. 应用清洗项：移除 emoji、移除倍率信息、移除多余空格、统一地区名称。
 5. 若输出订阅启用自动重命名，改为 `订阅名-节点名称`。
 6. 做最终唯一性检查和冲突处理。
-7. 将最终节点名回写到策略组和规则引用。
+7. 生成 `proxies` / `proxy-groups` 时统一使用冲突处理后的最终节点名（YAML 生成阶段直接按最终节点名构建策略组的 `proxies` 列表，而非对已生成内容做二次回写）。
 
-冲突处理建议：
+冲突处理：
 
-- 未开启自动重命名时，只修改冲突节点。
-- 优先追加来源订阅名。
-- 若仍冲突，再追加序号。
-- 开启自动重命名时，同一来源订阅内的同名节点追加序号。
+- 只修改冲突节点，未冲突节点名称保持原样。
+- 当前实现（`node_pipeline.resolve_name_conflicts()`）统一追加序号（如 `节点名 #2`）来消解冲突，不区分是否开启自动重命名，也不做“优先追加来源订阅名”这一步。
 
-### 5.7 YAML 生成流程
+### 5.7 多平台配置生成流程
 
 输入：
 
 - 合并后的节点列表。
-- 系统输出模板。
+- 目标平台对应的系统输出模板。
 - 默认策略组模板。
 - 当前用户选择的订阅规则。
 - 用户设置。
 
 输出：
 
-- OpenClash / Clash Meta / Mihomo 兼容 YAML。
+- Clash 兼容 YAML。
+- Clash Meta / Mihomo / OpenClash 兼容 YAML。
+- Sing-Box JSON。
 
 生成规则：
 
@@ -297,6 +309,7 @@ ProxyNode
 - `proxy-groups` 来自系统模板和默认策略组模板，自动填充可用节点。
 - 地区策略组根据节点名关键词自动归类。
 - `rules` 来自当前用户选择的规则或系统默认规则。
+- Sing-Box 输出将常用 Clash 规则映射为 `route.rules`，`MATCH` 映射为 `route.final`。
 - 校验规则和策略组引用关系后再保存。
 
 ### 5.8 `/sub/{token}` 自动刷新流程
@@ -306,10 +319,11 @@ ProxyNode
    - token 存在。
    - 未过期。
    - 转换记录有效。
-3. 缓存未过期：返回 `last_yaml`。
-4. 缓存已过期：
-   - 拉取所有绑定的原始订阅。
-   - 重新解析、过滤、重命名、生成 YAML。
+3. 输出缓存启用且未过期：返回缓存内容。
+4. 输出缓存禁用、未命中或已过期：
+   - 逐个读取绑定原始订阅的节点缓存。
+   - 节点缓存未命中时，拉取并解析该原始订阅，按其独立 TTL 写入节点缓存。
+   - 对节点执行过滤、重命名并生成目标格式配置。
    - 成功则更新 `last_yaml`、节点数、刷新时间。
    - 失败则按系统设置决定是否返回旧 YAML。
 
@@ -392,6 +406,7 @@ user_id
 name
 rule_id
 auto_rename_nodes
+output_format
 token_hash
 token_display
 token_plain
@@ -471,8 +486,8 @@ updated_at
 
 - 网站名。
 - 网站副标题说明。
-- 系统输出模板。
-- 系统默认规则。
+- 网站对外访问地址（`site_url`，为空时使用当前请求 host）。
+- 系统输出模板（按 `clash` / `clash_meta` / `sing_box` 三个平台分别保存独立 key）。
 - 默认界面语言。
 - 支持的界面语言列表。
 - 缓存有效期。
@@ -480,6 +495,8 @@ updated_at
 - 最大订阅大小。
 - 单次最大节点数量。
 - token 默认有效期和最大有效期。
+
+说明：系统默认规则不保存在 `system_configs` 中，而是作为 `subscription_rules` 表的一条记录（`is_system=true`、`is_default=true`、`user_id=null`）。
 - 是否允许预览 / 下载。
 - 刷新失败是否回退。
 
@@ -635,7 +652,7 @@ frontend/
 
 - 列表不展示完整 URL。
 - 编辑时 URL 不回显完整值，用户修改时必须重新输入。
-- 测试拉取展示格式和节点数。
+- 强制刷新展示节点类型和节点数。
 
 输出订阅：
 
@@ -736,7 +753,10 @@ SUBSCRIPTION_ENCRYPTION_KEY=
 
 - URL 校验和 SSRF 防护。
 - Base64 兼容解码。
-- 协议解析：ss / vmess / vless / trojan。
+- 协议解析：ss / vmess / vless / trojan / anytls / hysteria /
+  hysteria2 / tuic / mieru。
+- 跨格式字段守恒：Reality Flow、TLS/uTLS/ALPN、SS 插件、端口跳跃、
+  QUIC 混淆和常用传输参数。
 - Clash / Mihomo YAML 节点提取。
 - Sing-box JSON 节点提取。
 - 节点过滤、重命名、冲突处理。
@@ -773,7 +793,7 @@ SUBSCRIPTION_ENCRYPTION_KEY=
 2. 数据库模型与迁移：用户、规则、原始订阅、输出订阅、日志、配置。
 3. 初始化与登录：管理员初始化、session、路由守卫。
 4. 系统默认规则和模板：初始化写入、校验、管理接口。
-5. 原始订阅管理：加密保存、脱敏展示、测试拉取。
+5. 原始订阅管理：加密保存、脱敏展示、独立节点缓存与强制刷新。
 6. 安全拉取与 SSRF 防护。
 7. 解析模块：Base64、协议 URL、Clash / Mihomo、Sing-box。
 8. 节点处理流水线：过滤、清洗、重命名、冲突处理。
@@ -792,7 +812,7 @@ SUBSCRIPTION_ENCRYPTION_KEY=
 2. 第一版采用客户端请求时刷新，不做后台定时刷新。
 3. 前端组件库不指定。
 4. 详情页允许后续再次复制完整订阅链接，token 明文保存，无需加密。
-5. 初始化同时支持页面初始化和环境变量初始化。
+5. 初始化通过命令行完成（`flask --app run init-admin`），不提供页面初始化。
 6. 规则和模板编辑器使用轻量文本编辑器。
 
 后续新增待确认项时，在本节继续追加。

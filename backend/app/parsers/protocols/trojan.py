@@ -2,6 +2,12 @@
 import logging
 from urllib.parse import urlparse, parse_qs, unquote
 
+from app.parsers.protocols.common import (
+    add_tls_fields,
+    add_transport_fields,
+    first_param,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -15,26 +21,15 @@ def parse_trojan(url: str) -> dict:
     host = parsed.hostname or ""
     port = parsed.port or 443
     fragment = unquote(parsed.fragment) if parsed.fragment else "Trojan Node"
-    params = parse_qs(parsed.query)
+    params = parse_qs(parsed.query, keep_blank_values=True)
 
     def _p(key, default=""):
-        vals = params.get(key, [])
-        return vals[0] if vals else default
+        return first_param(params, key, default=default)
 
     network = _p("type", "tcp")
-    sni = _p("sni", "")
+    security = _p("security", "tls")
+    sni = first_param(params, "sni", "servername")
     fp = _p("fp", "")
-
-    ws_opts = {}
-    if network == "ws":
-        ws_opts = {
-            "path": _p("path", "/"),
-            "headers": {"Host": _p("host", host)},
-        }
-
-    grpc_opts = {}
-    if network == "grpc":
-        grpc_opts = {"grpc-service-name": _p("serviceName", "")}
 
     raw = {
         "name": fragment,
@@ -42,18 +37,23 @@ def parse_trojan(url: str) -> dict:
         "server": host,
         "port": port,
         "password": password,
-        "tls": True,
     }
+    add_tls_fields(
+        raw,
+        params,
+        security=security,
+        server_name=sni,
+        fingerprint=fp,
+    )
+    # Trojan always uses TLS, even when the URI omits security=tls.
+    raw["tls"] = True
     if sni:
         raw["sni"] = sni
-    if fp:
-        raw["client-fingerprint"] = fp
-    if network == "ws" and ws_opts:
-        raw["network"] = "ws"
-        raw["ws-opts"] = ws_opts
-    if network == "grpc" and grpc_opts:
-        raw["network"] = "grpc"
-        raw["grpc-opts"] = grpc_opts
+        raw.pop("servername", None)
+    network = add_transport_fields(raw, network, _p)
+    ws_opts = raw.get("ws-opts", {})
+    grpc_opts = raw.get("grpc-opts", {})
+    reality_opts = raw.get("reality-opts", {})
 
     return {
         "name": fragment,
@@ -68,6 +68,6 @@ def parse_trojan(url: str) -> dict:
         "network": network,
         "ws_opts": ws_opts,
         "grpc_opts": grpc_opts,
-        "reality_opts": {},
+        "reality_opts": reality_opts,
         "raw": raw,
     }

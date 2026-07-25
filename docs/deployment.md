@@ -16,6 +16,7 @@ UniSub 分为两部分：
 | Python | 3.11+（开发使用 3.12） | 运行后端 |
 | Node.js | 18+ | 仅用于构建前端静态文件 |
 | 数据库 | SQLite（默认）或 MySQL 5.7+/8.0 | 生产建议 MySQL |
+| Redis | 6.2+ | 缓存生成后的订阅配置 |
 | Web 服务器 | Nginx / Caddy 等 | 托管前端静态文件并反向代理后端 |
 
 ---
@@ -42,16 +43,25 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
+后端会固定读取 `backend/.env`，因此从项目根目录、`backend/` 目录或
+systemd 启动时行为一致。系统已显式导出的同名环境变量优先级更高，不会被
+`.env` 覆盖。管理员后台中的“系统设置”仍保存在数据库中，不属于此文件。
+
 关键项：
 
 | 变量 | 说明 |
 | --- | --- |
 | `FLASK_ENV` | 生产环境设为 `production`（启用安全 Cookie 等） |
+| `FLASK_HOST` | 使用 Flask 内置服务器时的监听地址，默认 `0.0.0.0` |
+| `FLASK_PORT` | 使用 Flask 内置服务器时的监听端口，默认 `5001` |
 | `SECRET_KEY` | **必须修改**，用于 session 签名，设为足够长的随机字符串 |
 | `DATABASE_URL` | SQLite：`sqlite:///unisub.db`；MySQL：`mysql+pymysql://user:password@host:3306/unisub` |
-| `SUBSCRIPTION_ENCRYPTION_KEY` | **生产必须设置**，用于加密保存原始订阅 URL。未设置会使用临时密钥，**重启后已保存的订阅 URL 将无法解密** |
+| `REDIS_URL` | Redis 连接地址，默认 `redis://localhost:6379/0`；生产环境应配置认证 |
+| `REDIS_KEY_PREFIX` | Redis 键前缀，默认 `unisub`；多个实例共用 Redis 时应使用不同前缀 |
+| `SUBSCRIPTION_ENCRYPTION_KEY` | **所有环境都必须在 `backend/.env` 中设置**，用于加密保存原始订阅 URL；缺失时拒绝执行相关加解密操作 |
 | `SESSION_TYPE` | 默认 `cachelib`（进程内）。多进程 / 多 worker 部署需改为 `filesystem` 并共享 `SESSION_FILE_DIR`，否则登录态不共享 |
 | `SESSION_TIMEOUT_SECONDS` | 登录会话有效期，默认 3600 秒 |
+| `SESSION_FILE_DIR` | `SESSION_TYPE=filesystem` 时的共享会话目录 |
 
 生成随机密钥：
 
@@ -71,7 +81,7 @@ python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().
 CREATE DATABASE unisub CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 ```
 
-> 当前版本通过启动时 `create_all` 维护表结构，尚未提供 Alembic 迁移脚本（`migrations/` 仅有环境脚手架）。后续若引入迁移，再按迁移流程升级表结构。
+> 当前版本通过启动时 `create_all()` 建表，随后由 `_apply_schema_updates()`（`backend/app/extensions.py`）对个别历史新增字段执行幂等的 `ALTER TABLE ... ADD COLUMN`，用于兼容从旧版本升级、尚未包含该字段的既有数据库。项目尚未启用 Alembic 做正式迁移：`migrations/` 目录下只有 `env.py` 一个脚手架文件，既没有 `alembic.ini` 配置，也没有 `versions/` 迁移版本目录（`requirements.txt` 中虽声明了 `alembic` 依赖，但当前并未被驱动使用）。后续若引入正式迁移，需要先补齐 `alembic.ini` 和 `versions/`。
 
 ### 2.4 初始化系统（创建管理员）
 
@@ -124,7 +134,7 @@ gunicorn --workers 1 --bind 127.0.0.1:5001 "run:app"
 # /etc/systemd/system/unisub.service
 [Unit]
 Description=UniSub backend
-After=network.target
+After=network.target redis.service
 
 [Service]
 WorkingDirectory=/opt/unisub/backend
@@ -209,7 +219,8 @@ server {
 2. 若尚未初始化，登录页会提示「系统尚未初始化」，按 [2.4](#24-初始化系统创建管理员) 执行 `flask --app run init-admin` 后刷新。
 3. 使用管理员账户登录。
 4. 添加一个原始订阅并新建输出订阅，复制订阅链接在客户端中测试拉取。
-5. 检查后端日志确认无 `SUBSCRIPTION_ENCRYPTION_KEY not set` 等告警。
+5. 检查生产环境已显式配置 `SUBSCRIPTION_ENCRYPTION_KEY` 和 `REDIS_URL`，并确认原始订阅强制刷新成功。
+6. 在管理员「系统设置」中配置输出订阅缓存时间；在原始订阅编辑页配置各自的节点缓存时间。普通拉取、预览和下载优先命中输出缓存，“立即刷新”只绕过并覆盖输出缓存。
 
 ---
 
@@ -219,7 +230,7 @@ server {
 # 拉取新代码后
 cd backend && source .venv/bin/activate
 pip install -r requirements.txt        # 同步依赖
-sudo systemctl restart unisub          # 重启后自动同步新增表结构
+sudo systemctl restart unisub          # 重启后 create_all() + _apply_schema_updates() 自动同步新增表和字段
 
 cd ../frontend
 npm install && npm run build           # 重新构建并部署 dist/

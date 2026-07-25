@@ -10,10 +10,17 @@ import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
 import CodeEditor from '@/components/ui/CodeEditor.vue'
 import YamlView from '@/components/ui/YamlView.vue'
 import Switch from '@/components/ui/Switch.vue'
+import SelectInput from '@/components/ui/SelectInput.vue'
 import KV from '@/components/ui/KV.vue'
 import TokenBadge from '@/components/TokenBadge.vue'
 import { t, tf, errorText } from '@/i18n'
-import { adminApi, ApiError, type AdminConversion, type SystemSettings } from '@/api'
+import {
+  adminApi,
+  ApiError,
+  type AdminConversion,
+  type OutputFormat,
+  type SystemSettings,
+} from '@/api'
 import { toast } from '@/composables/toast'
 import { formatDateTime } from '@/utils/format'
 import { useAppStore } from '@/stores/app'
@@ -32,11 +39,14 @@ const tplValidation = ref<boolean | null>(null)
 const tplBusy = ref(false)
 const tplPreview = ref(false)
 const tplPreviewYaml = ref('')
+const tplFormat = ref<OutputFormat>('clash_meta')
+const tplFileType = () => tplFormat.value === 'sing_box' ? 'JSON' : 'YAML'
 
 async function loadTemplate() {
   try {
-    const data = await adminApi.getTemplate()
+    const data = await adminApi.getTemplate(tplFormat.value)
     tplContent.value = data.content
+    tplValidation.value = null
   } catch (e) {
     toast(errorText(e instanceof ApiError ? e.code : undefined), 'error')
   }
@@ -44,7 +54,7 @@ async function loadTemplate() {
 async function validateTemplate() {
   tplBusy.value = true
   try {
-    const res = await adminApi.validateTemplate(tplContent.value)
+    const res = await adminApi.validateTemplate(tplContent.value, tplFormat.value)
     tplValidation.value = res.valid
     if (!res.valid) toast(t('校验未通过，请修正后再保存'), 'error')
   } catch (e) {
@@ -55,8 +65,8 @@ async function validateTemplate() {
 }
 async function openTplPreview() {
   try {
-    const data = await adminApi.previewTemplate(tplContent.value)
-    tplPreviewYaml.value = data.yaml
+    const data = await adminApi.previewTemplate(tplContent.value, tplFormat.value)
+    tplPreviewYaml.value = data.content
     tplPreview.value = true
   } catch (e) {
     toast(errorText(e instanceof ApiError ? e.code : undefined), 'error')
@@ -64,7 +74,7 @@ async function openTplPreview() {
 }
 async function saveTemplate() {
   try {
-    await adminApi.updateTemplate(tplContent.value)
+    await adminApi.updateTemplate(tplContent.value, tplFormat.value)
     toast(t('模板已保存'))
   } catch (e) {
     toast(errorText(e instanceof ApiError ? e.code : undefined), 'error')
@@ -143,7 +153,8 @@ async function confirmDelConv() {
 const settings = reactive<SystemSettings>({
   siteName: 'UniSub',
   siteSubtitle: '订阅转换工具',
-  cacheTtlMinutes: 60,
+  siteUrl: '',
+  outputCacheTtlSeconds: 86400,
   requestTimeoutSeconds: 15,
   maxSubscriptionSizeMb: 5,
   maxNodeCount: 500,
@@ -157,6 +168,7 @@ const settings = reactive<SystemSettings>({
 })
 const settingsSaving = ref(false)
 const appStore = useAppStore()
+const currentOrigin = window.location.origin
 function setText(key: keyof SystemSettings, v: string) {
   ;(settings as Record<string, unknown>)[key] = v
 }
@@ -166,13 +178,13 @@ function setNum(key: keyof SystemSettings, v: string) {
 function setBool(key: keyof SystemSettings, v: boolean) {
   ;(settings as Record<string, unknown>)[key] = v
 }
-const numRows: [keyof SystemSettings, string, string, string][] = [
-  ['cacheTtlMinutes', t('缓存有效期'), t('订阅缓存过期前直接返回已缓存内容。'), t('分钟')],
-  ['requestTimeoutSeconds', t('请求超时时间'), t('拉取原始订阅的超时时间。'), t('秒')],
-  ['maxSubscriptionSizeMb', t('最大订阅大小'), t('拉取内容超出此大小将报错。'), 'MB'],
-  ['maxNodeCount', t('单次最大节点数量'), t('合并后超出此数量将报错。'), ''],
-  ['defaultTokenDays', t('默认 Token 有效期'), t('创建输出订阅时 Token 默认有效期。'), t('天')],
-  ['maxTokenDays', t('Token 最大有效期'), t('用户能设置的最大过期时间。'), t('天')],
+const numRows: [keyof SystemSettings, string, string, string, number, number?][] = [
+  ['outputCacheTtlSeconds', t('输出订阅缓存时间'), t('设为 0 时不缓存生成结果；最大 86400 秒。'), t('秒'), 0, 86400],
+  ['requestTimeoutSeconds', t('请求超时时间'), t('拉取原始订阅的超时时间。'), t('秒'), 1],
+  ['maxSubscriptionSizeMb', t('最大订阅大小'), t('拉取内容超出此大小将报错。'), 'MB', 1],
+  ['maxNodeCount', t('单次最大节点数量'), t('合并后超出此数量将报错。'), '', 1],
+  ['defaultTokenDays', t('默认 Token 有效期'), t('创建输出订阅时 Token 默认有效期。'), t('天'), 1],
+  ['maxTokenDays', t('Token 最大有效期'), t('用户能设置的最大过期时间。'), t('天'), 1],
 ]
 const toggleRows: [keyof SystemSettings, string, string][] = [
   ['fallbackToLastSuccess', t('刷新失败是否回退'), t('刷新失败时返回上一次成功生成的 YAML。')],
@@ -190,10 +202,28 @@ async function loadSettings() {
 async function saveSettings() {
   settingsSaving.value = true
   try {
+    const siteUrl = settings.siteUrl.trim()
+    if (siteUrl) {
+      try {
+        const parsed = new URL(siteUrl)
+        if (
+          !['http:', 'https:'].includes(parsed.protocol)
+          || parsed.username
+          || parsed.password
+          || parsed.pathname !== '/'
+          || parsed.search
+          || parsed.hash
+        ) throw new Error('invalid site URL')
+      } catch {
+        toast(t('网站地址格式无效，请输入仅包含协议、域名或 IP 及端口的完整地址。'), 'error')
+        return
+      }
+    }
     const payload = {
       ...settings,
       siteName: settings.siteName.trim(),
       siteSubtitle: settings.siteSubtitle.trim(),
+      siteUrl: siteUrl.replace(/\/$/, ''),
     }
     if (!payload.siteName) {
       toast(t('网站名不能为空'), 'error')
@@ -202,6 +232,7 @@ async function saveSettings() {
     await adminApi.updateSettings(payload)
     settings.siteName = payload.siteName
     settings.siteSubtitle = payload.siteSubtitle
+    settings.siteUrl = payload.siteUrl
     appStore.setSiteInfo(payload.siteName, payload.siteSubtitle)
     toast(t('系统设置已保存'))
   } catch (e) {
@@ -219,6 +250,9 @@ function loadFor(section: string) {
 }
 onMounted(() => loadFor(sub.value))
 watch(sub, (v) => loadFor(v))
+watch(tplFormat, () => {
+  if (sub.value === 'template') loadTemplate()
+})
 
 function sourceNames(c: AdminConversion): string {
   return (c.sourceSubscriptions || []).map((x) => x.name || t('已删除')).join('、')
@@ -248,9 +282,18 @@ function sourceNames(c: AdminConversion): string {
       <Banner tone="warning">
         {{ t('当前为系统输出模板，将影响') }}<strong>{{ t('所有用户') }}</strong>{{ t('的输出订阅。') }}
       </Banner>
+      <div class="field">
+        <label class="label">{{ t('目标平台') }}</label>
+        <SelectInput v-model="tplFormat">
+          <option value="clash_meta">Clash Meta / Mihomo / OpenClash</option>
+          <option value="clash">Clash</option>
+          <option value="sing_box">Sing-Box</option>
+        </SelectInput>
+        <div class="hint">{{ t('各平台模板独立保存，仅影响选择对应平台的输出订阅。') }}</div>
+      </div>
       <div class="card">
         <div class="card-head">
-          <h3>{{ t('基础 YAML 输出模板') }}</h3>
+          <h3>{{ tf('基础 {type} 输出模板', { type: tplFileType() }) }}</h3>
           <div class="row gap-8">
             <Button size="sm" variant="secondary" icon="checkCircle" :loading="tplBusy" @click="validateTemplate">{{ t('校验') }}</Button>
             <Button size="sm" variant="secondary" icon="eye" @click="openTplPreview">{{ t('预览') }}</Button>
@@ -259,7 +302,7 @@ function sourceNames(c: AdminConversion): string {
         <div class="card-pad">
           <CodeEditor v-model="tplContent" :min-rows="16" @update:modelValue="tplValidation = null" />
           <div v-if="tplValidation" :style="{ marginTop: '14px' }">
-            <Banner tone="accent" icon="checkCircle">{{ t('校验通过：YAML 语法正确，策略组引用完整。') }}</Banner>
+            <Banner tone="accent" icon="checkCircle">{{ tf('校验通过：{type} 语法正确。', { type: tplFileType() }) }}</Banner>
           </div>
         </div>
       </div>
@@ -390,19 +433,38 @@ function sourceNames(c: AdminConversion): string {
               <input class="input" type="text" maxlength="160" :value="settings.siteSubtitle" @input="setText('siteSubtitle', ($event.target as HTMLInputElement).value)" />
             </div>
           </div>
+          <div class="setting-row">
+            <div class="meta">
+              <div class="t">{{ t('网站地址') }}</div>
+              <div class="d">{{ t('用于生成订阅链接等外部地址；留空则使用当前访问地址。') }}</div>
+            </div>
+            <div class="ctl" :style="{ width: '280px' }">
+              <input
+                class="input"
+                type="url"
+                maxlength="255"
+                :placeholder="currentOrigin"
+                :value="settings.siteUrl"
+                @input="setText('siteUrl', ($event.target as HTMLInputElement).value)"
+              />
+              <div class="faint" :style="{ marginTop: '6px', fontSize: '12px' }">{{ t('请输入包含 http:// 或 https:// 的域名或 IP，可带端口。') }}</div>
+            </div>
+          </div>
         </div>
       </div>
 
       <div class="card">
         <div class="card-head"><h3>{{ t('资源与限制') }}</h3></div>
         <div class="card-pad" :style="{ paddingTop: 0, paddingBottom: '8px' }">
-          <div v-for="[key, label, desc, unit] in numRows" :key="key" class="setting-row">
+          <div v-for="[key, label, desc, unit, min, max] in numRows" :key="key" class="setting-row">
             <div class="meta"><div class="t">{{ label }}</div><div class="d">{{ desc }}</div></div>
             <div class="ctl" :style="{ width: '150px' }">
               <div class="input-affix">
                 <input
                   class="input"
                   type="number"
+                  :min="min"
+                  :max="max"
                   :value="settings[key] as number"
                   :style="{ paddingRight: unit ? '46px' : '12px' }"
                   @input="setNum(key, ($event.target as HTMLInputElement).value)"
@@ -430,5 +492,6 @@ function sourceNames(c: AdminConversion): string {
         <Button variant="primary" icon="check" :loading="settingsSaving" @click="saveSettings">{{ t('保存设置') }}</Button>
       </div>
     </div>
+
   </div>
 </template>

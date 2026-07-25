@@ -14,7 +14,7 @@ import Banner from '@/components/ui/Banner.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import KV from '@/components/ui/KV.vue'
 import { t, tf, errorText } from '@/i18n'
-import { sourcesApi, ApiError, type SourceSubscription, type TestFetchResult } from '@/api'
+import { sourcesApi, ApiError, type SourceSubscription, type RefreshSourceResult } from '@/api'
 import { toast } from '@/composables/toast'
 import { formatDateTime } from '@/utils/format'
 
@@ -25,11 +25,11 @@ const drawer = ref<{ mode: 'create' | 'edit'; item?: SourceSubscription } | null
 const del = ref<SourceSubscription | null>(null)
 const deleting = ref(false)
 
-type TestState =
+type RefreshState =
   | { state: 'loading'; item: SourceSubscription }
-  | { state: 'ok'; item: SourceSubscription; result: TestFetchResult }
+  | { state: 'ok'; item: SourceSubscription; result: RefreshSourceResult }
   | { state: 'error'; item: SourceSubscription; code: string }
-const test = ref<TestState | null>(null)
+const refresh = ref<RefreshState | null>(null)
 
 function statusOf(s: SourceSubscription): string {
   if (s.lastErrorCode) return 'error'
@@ -50,14 +50,14 @@ async function load() {
 }
 onMounted(load)
 
-async function runTest(item: SourceSubscription) {
-  test.value = { state: 'loading', item }
+async function refreshNow(item: SourceSubscription) {
+  refresh.value = { state: 'loading', item }
   try {
-    const result = await sourcesApi.testFetch(item.id)
-    test.value = { state: 'ok', item, result }
+    const result = await sourcesApi.refresh(item.id)
+    refresh.value = { state: 'ok', item, result }
     await load()
   } catch (e) {
-    test.value = { state: 'error', item, code: e instanceof ApiError ? e.code : 'FETCH_FAILED' }
+    refresh.value = { state: 'error', item, code: e instanceof ApiError ? e.code : 'FETCH_FAILED' }
   }
 }
 
@@ -77,7 +77,13 @@ async function confirmDelete() {
 }
 
 /* ---------- Drawer form ---------- */
-const form = reactive({ name: '', url: '', uaMode: 'none' as 'none' | 'custom', ua: '' })
+const form = reactive({
+  name: '',
+  url: '',
+  uaMode: 'none' as 'none' | 'custom',
+  ua: '',
+  nodeCacheTtlSeconds: 86400,
+})
 const formErr = reactive<{ name?: string; url?: string }>({})
 const saving = ref(false)
 const confirmClose = ref(false)
@@ -88,7 +94,8 @@ const dirty = computed(() => {
     form.name !== (it?.name ?? '') ||
     !!form.url ||
     form.uaMode !== (it?.userAgent ? 'custom' : 'none') ||
-    form.ua !== (it?.userAgent ?? '')
+    form.ua !== (it?.userAgent ?? '') ||
+    form.nodeCacheTtlSeconds !== (it?.nodeCacheTtlSeconds ?? 86400)
   )
 })
 
@@ -99,6 +106,7 @@ function openDrawer(mode: 'create' | 'edit', item?: SourceSubscription) {
   form.url = ''
   form.uaMode = item?.userAgent ? 'custom' : 'none'
   form.ua = item?.userAgent ?? ''
+  form.nodeCacheTtlSeconds = item?.nodeCacheTtlSeconds ?? 86400
 }
 
 function tryClose() {
@@ -114,12 +122,21 @@ async function save() {
   if (mode === 'create' && !/^https?:\/\/.+/.test(form.url.trim())) formErr.url = t('请输入合法的 http/https 订阅 URL')
   if (mode === 'edit' && form.url && !/^https?:\/\/.+/.test(form.url.trim())) formErr.url = t('URL 格式无效（仅支持 http/https）')
   if (formErr.name || formErr.url) return
+  if (
+    !Number.isInteger(form.nodeCacheTtlSeconds)
+    || form.nodeCacheTtlSeconds < 600
+    || form.nodeCacheTtlSeconds > 604800
+  ) {
+    toast(t('节点缓存时间必须是 600–604800 之间的整数秒。'), 'error')
+    return
+  }
 
   saving.value = true
   const payload = {
     name: form.name.trim(),
     ...(form.url.trim() ? { url: form.url.trim() } : {}),
     userAgent: form.uaMode === 'custom' ? form.ua.trim() : null,
+    nodeCacheTtlSeconds: form.nodeCacheTtlSeconds,
   }
   try {
     if (mode === 'create') await sourcesApi.create(payload)
@@ -200,7 +217,7 @@ async function save() {
             </td>
             <td class="actions">
               <div class="row-actions">
-                <button class="icon-action" :title="t('测试拉取')" @click="runTest(s)"><Icon name="zap" /></button>
+                <button class="icon-action" :title="t('强制刷新节点')" @click="refreshNow(s)"><Icon name="refresh" /></button>
                 <button class="icon-action" :title="t('编辑')" @click="openDrawer('edit', s)"><Icon name="pencil" /></button>
                 <button class="icon-action danger" :title="t('删除')" @click="del = s"><Icon name="trash" /></button>
               </div>
@@ -251,8 +268,22 @@ async function save() {
       </Field>
       <TextInput v-if="form.uaMode === 'custom'" mono placeholder="clash-verge/1.6.0" v-model="form.ua" />
 
+      <Field
+        :label="t('节点缓存时间')"
+        :hint="t('每个原始订阅独立设置，范围 600–604800 秒，默认 86400 秒。')"
+      >
+        <input
+          v-model.number="form.nodeCacheTtlSeconds"
+          class="input"
+          type="number"
+          min="600"
+          max="604800"
+          step="1"
+        />
+      </Field>
+
       <div v-if="drawer.mode === 'edit'" :style="{ marginTop: '4px' }">
-        <Banner tone="info">{{ t('保存后可在列表点击闪电图标进行「测试拉取」，验证格式与节点数。') }}</Banner>
+        <Banner tone="info">{{ t('保存后可在列表点击刷新按钮，强制重新拉取并更新节点缓存。') }}</Banner>
       </div>
 
       <template #footer>
@@ -281,24 +312,24 @@ async function save() {
       @confirm="confirmDelete"
     />
 
-    <!-- Test fetch result -->
-    <Modal v-if="test" :title="t('测试拉取')" :subtitle="test.item.name" @close="test = null">
-      <div v-if="test.state === 'loading'" class="row gap-12" :style="{ padding: '20px 4px' }">
+    <!-- Source refresh result -->
+    <Modal v-if="refresh" :title="t('刷新原始订阅')" :subtitle="refresh.item.name" @close="refresh = null">
+      <div v-if="refresh.state === 'loading'" class="row gap-12" :style="{ padding: '20px 4px' }">
         <span class="spinner" /><span class="muted">{{ t('正在拉取并解析订阅内容…') }}</span>
       </div>
-      <div v-else-if="test.state === 'ok'" class="stack gap-16">
+      <div v-else-if="refresh.state === 'ok'" class="stack gap-16">
         <Banner tone="accent" icon="checkCircle">{{ t('拉取成功') }}</Banner>
         <div class="row gap-20" :style="{ padding: '4px 2px' }">
-          <KV :k="t('识别格式')">{{ test.result.format }}</KV>
-          <KV :k="t('解析节点数')"><span :style="{ color: 'var(--accent-text)', fontWeight: 640 }">{{ test.result.nodeCount }}</span></KV>
+          <KV :k="t('节点类型')">{{ refresh.result.types.join('、') }}</KV>
+          <KV :k="t('解析节点数')"><span :style="{ color: 'var(--accent-text)', fontWeight: 640 }">{{ refresh.result.nodeCount }}</span></KV>
         </div>
       </div>
       <div v-else class="stack gap-12">
-        <Banner tone="danger">{{ errorText(test.code) }}</Banner>
-        <div class="mono faint" :style="{ fontSize: '12px' }">{{ t('错误代码：') + test.code }}</div>
+        <Banner tone="danger">{{ errorText(refresh.code) }}</Banner>
+        <div class="mono faint" :style="{ fontSize: '12px' }">{{ t('错误代码：') + refresh.code }}</div>
       </div>
       <template #footer>
-        <Button variant="secondary" @click="test = null">{{ t('关闭') }}</Button>
+        <Button variant="secondary" @click="refresh = null">{{ t('关闭') }}</Button>
       </template>
     </Modal>
   </div>

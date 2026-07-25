@@ -17,6 +17,9 @@ const router = useRouter()
 const items = ref<Conversion[]>([])
 const loading = ref(true)
 const del = ref<Conversion | null>(null)
+const copyingId = ref<string | null>(null)
+const copiedId = ref<string | null>(null)
+let copiedTimer: ReturnType<typeof setTimeout> | undefined
 
 async function load() {
   loading.value = true
@@ -34,9 +37,34 @@ onMounted(load)
 function sourceNames(c: Conversion): string[] {
   return (c.sourceSubscriptions || []).map((s) => s.name || t('已删除'))
 }
+function outputFormatName(c: Conversion): string {
+  if (c.outputFormat === 'clash') return 'Clash'
+  if (c.outputFormat === 'sing_box') return 'Sing-Box'
+  return 'Clash Meta / Mihomo'
+}
 
 function openDetail(c: Conversion) {
   router.push({ name: 'conversion-detail', params: { id: c.id } })
+}
+
+async function copyLink(c: Conversion) {
+  if (copyingId.value) return
+  copyingId.value = c.id
+  try {
+    const data = await conversionsApi.subscriptionLink(c.id)
+    if (!navigator.clipboard) throw new Error('Clipboard API unavailable')
+    await navigator.clipboard.writeText(data.subscriptionUrl)
+    copiedId.value = c.id
+    toast(t('已复制到剪贴板'))
+    clearTimeout(copiedTimer)
+    copiedTimer = setTimeout(() => {
+      if (copiedId.value === c.id) copiedId.value = null
+    }, 1600)
+  } catch (e) {
+    toast(errorText(e instanceof ApiError ? e.code : undefined), 'error')
+  } finally {
+    copyingId.value = null
+  }
 }
 
 async function confirmDelete() {
@@ -57,7 +85,7 @@ async function confirmDelete() {
     <div class="page-head">
       <div class="ttl">
         <h1>{{ t('输出订阅') }}</h1>
-        <div class="sub">{{ t('合并多个原始订阅，生成客户端可订阅的 Clash / Mihomo 配置。') }}</div>
+        <div class="sub">{{ t('合并多个原始订阅，生成适配常见客户端平台的订阅配置。') }}</div>
       </div>
       <div class="page-actions">
         <Button variant="primary" icon="plus" @click="router.push({ name: 'conversion-new' })">
@@ -104,7 +132,9 @@ async function confirmDelete() {
                 </div>
                 <div class="stack">
                   <span :style="{ fontWeight: 560 }">{{ c.name }}</span>
-                  <span v-if="c.autoRenameNodes" class="faint" :style="{ fontSize: '11px' }">{{ t('自动重命名') }}</span>
+                  <span class="faint" :style="{ fontSize: '11px' }">
+                    {{ outputFormatName(c) + (c.autoRenameNodes ? (' · ' + t('自动重命名')) : '') }}
+                  </span>
                 </div>
               </div>
             </td>
@@ -126,6 +156,16 @@ async function confirmDelete() {
             </td>
             <td class="actions" @click.stop>
               <div class="row-actions">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  :icon="copiedId === c.id ? 'check' : 'copy'"
+                  :loading="copyingId === c.id"
+                  :disabled="copyingId !== null && copyingId !== c.id"
+                  :title="copiedId === c.id ? t('已复制') : t('复制链接')"
+                  :aria-label="copiedId === c.id ? t('已复制') : t('复制链接')"
+                  @click="copyLink(c)"
+                />
                 <button class="icon-action" :title="t('查看详情')" @click="openDetail(c)"><Icon name="eye" /></button>
                 <button class="icon-action danger" :title="t('删除')" @click="del = c"><Icon name="trash" /></button>
               </div>

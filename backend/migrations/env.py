@@ -2,12 +2,16 @@
 import os
 import sys
 from logging.config import fileConfig
+from pathlib import Path
 
 from sqlalchemy import engine_from_config, pool
 from alembic import context
+from dotenv import load_dotenv
 
 # Ensure the backend package is on the path
-sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+backend_dir = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(backend_dir))
+load_dotenv(dotenv_path=backend_dir / ".env", override=False)
 
 from app.extensions import Base
 import app.models  # noqa: F401 – ensure all models are registered

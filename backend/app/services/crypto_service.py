@@ -4,20 +4,21 @@ import os
 from cryptography.fernet import Fernet, InvalidToken
 
 
+_KEY_ENV = "SUBSCRIPTION_ENCRYPTION_KEY"
+
+
 def _get_fernet() -> Fernet:
-    key = os.environ.get("SUBSCRIPTION_ENCRYPTION_KEY", "")
+    key = os.environ.get(_KEY_ENV, "").strip()
     if not key:
-        # Generate an ephemeral key for development (data lost on restart)
-        import warnings
-        warnings.warn(
-            "SUBSCRIPTION_ENCRYPTION_KEY not set; using ephemeral key. "
-            "Set this variable in production!",
-            RuntimeWarning,
-            stacklevel=3,
+        raise RuntimeError(
+            "SUBSCRIPTION_ENCRYPTION_KEY must be set in backend/.env"
         )
-        key = Fernet.generate_key().decode()
-        os.environ["SUBSCRIPTION_ENCRYPTION_KEY"] = key
-    return Fernet(key.encode() if isinstance(key, str) else key)
+    try:
+        return Fernet(key.encode())
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(
+            "SUBSCRIPTION_ENCRYPTION_KEY is not a valid Fernet key"
+        ) from exc
 
 
 def encrypt_url(url: str) -> str:

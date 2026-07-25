@@ -8,6 +8,13 @@ from app.errors import ErrorCode
 from app.models.source_subscription import SourceSubscription
 from app.services.crypto_service import encrypt_url, decrypt_url
 from app.services.ssrf_guard import SSRFError, check_url
+from app.services.safe_fetcher import fetch_url
+from app.parsers.detector import detect_and_parse
+from app.services.subscription_cache import (
+    get_cached_source_nodes,
+    invalidate_cached_source_nodes,
+    set_cached_source_nodes,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +41,13 @@ class SourceSubscriptionError(Exception):
         self.code = code
 
 
-def create_source_subscription(user_id: str, name: str, url: str, user_agent: str = None) -> SourceSubscription:
+def create_source_subscription(
+    user_id: str,
+    name: str,
+    url: str,
+    user_agent: str = None,
+    node_cache_ttl_seconds: int = 86400,
+) -> SourceSubscription:
     """Create a new source subscription for a user."""
     # SSRF check
     try:
@@ -49,6 +62,7 @@ def create_source_subscription(user_id: str, name: str, url: str, user_agent: st
         source_url_encrypted=encrypt_url(url),
         url_display=_make_display(url),
         user_agent=user_agent,
+        node_cache_ttl_seconds=node_cache_ttl_seconds,
         enabled=True,
     )
     db_session.add(src)
@@ -58,12 +72,19 @@ def create_source_subscription(user_id: str, name: str, url: str, user_agent: st
 
 def update_source_subscription(src: SourceSubscription, data: dict) -> SourceSubscription:
     """Update mutable fields of a source subscription."""
+    invalidate_nodes = False
     if "name" in data:
         src.name = data["name"]
     if "userAgent" in data:
+        invalidate_nodes = data["userAgent"] != src.user_agent
         src.user_agent = data["userAgent"]
     if "enabled" in data:
         src.enabled = data["enabled"]
+    if "nodeCacheTtlSeconds" in data:
+        invalidate_nodes = (
+            data["nodeCacheTtlSeconds"] != src.node_cache_ttl_seconds
+        ) or invalidate_nodes
+        src.node_cache_ttl_seconds = data["nodeCacheTtlSeconds"]
     if "url" in data:
         url = data["url"]
         try:
@@ -73,11 +94,42 @@ def update_source_subscription(src: SourceSubscription, data: dict) -> SourceSub
         src.source_url_hash = _hash_url(url)
         src.source_url_encrypted = encrypt_url(url)
         src.url_display = _make_display(url)
+        invalidate_nodes = True
 
     db_session.commit()
+    if invalidate_nodes:
+        invalidate_cached_source_nodes(src.id)
     return src
 
 
 def get_url(src: SourceSubscription) -> str:
     """Decrypt and return the original URL."""
     return decrypt_url(src.source_url_encrypted)
+
+
+def get_or_fetch_source_nodes(
+    src: SourceSubscription,
+    *,
+    force: bool = False,
+) -> tuple[list[dict], bool]:
+    """Return cached parsed nodes or fetch, parse, and cache them.
+
+    The cached value contains raw parsed nodes. Conversion-specific filtering
+    and renaming is deliberately applied later during output generation.
+    """
+    if not force:
+        cached = get_cached_source_nodes(src.id)
+        if cached is not None:
+            return cached, True
+
+    raw_data = fetch_url(get_url(src), user_agent=src.user_agent)
+    nodes = detect_and_parse(raw_data)
+    if nodes:
+        set_cached_source_nodes(
+            src.id,
+            nodes,
+            src.node_cache_ttl_seconds,
+        )
+    else:
+        invalidate_cached_source_nodes(src.id)
+    return nodes, False

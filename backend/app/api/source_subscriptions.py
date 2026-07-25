@@ -12,12 +12,13 @@ from app.schemas.source_subscription import (
 from app.services.auth_service import login_required, get_current_user
 from app.services.source_subscription_service import (
     create_source_subscription,
+    get_or_fetch_source_nodes,
     update_source_subscription,
-    get_url,
     SourceSubscriptionError,
 )
-from app.services.safe_fetcher import fetch_url, FetchError
-from app.parsers.detector import detect_and_parse, DetectionError
+from app.services.safe_fetcher import FetchError
+from app.parsers.detector import DetectionError
+from app.services.subscription_cache import invalidate_cached_source_nodes
 
 bp = Blueprint("source_subscriptions", __name__)
 
@@ -64,6 +65,7 @@ def create_source_subscription_view():
             name=payload.name,
             url=payload.url,
             user_agent=payload.userAgent,
+            node_cache_ttl_seconds=payload.nodeCacheTtlSeconds,
         )
     except SourceSubscriptionError as exc:
         return error_response(exc.code, str(exc), status_code=400)
@@ -99,7 +101,7 @@ def update_source_subscription_view(src_id):
         )
 
     try:
-        src = update_source_subscription(src, payload.model_dump(exclude_none=True))
+        src = update_source_subscription(src, payload.model_dump(exclude_unset=True))
     except SourceSubscriptionError as exc:
         return error_response(exc.code, str(exc), status_code=400)
 
@@ -113,32 +115,43 @@ def delete_source_subscription(src_id):
     src = _get_or_404(src_id, user.id)
     if src is None:
         return error_response(ErrorCode.NOT_FOUND, "error.notFound", status_code=404)
+    invalidate_cached_source_nodes(src.id)
     db_session.delete(src)
     db_session.commit()
     return success_response({})
 
 
-@bp.post("/api/source-subscriptions/<string:src_id>/test-fetch")
+@bp.post("/api/source-subscriptions/<string:src_id>/refresh")
 @login_required
-def test_fetch(src_id):
-    """Fetch the subscription and return basic parse stats."""
+def refresh_source_subscription(src_id):
+    """Force a fresh fetch, parse the nodes, and replace their cache."""
     user = get_current_user()
     src = _get_or_404(src_id, user.id)
     if src is None:
         return error_response(ErrorCode.NOT_FOUND, "error.notFound", status_code=404)
 
     try:
-        url = get_url(src)
-        raw_data = fetch_url(url, user_agent=src.user_agent)
-        nodes = detect_and_parse(raw_data)
+        nodes, _cache_hit = get_or_fetch_source_nodes(src, force=True)
         from datetime import datetime, timezone
         src.last_fetch_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        if not nodes:
+            src.last_error_code = ErrorCode.EMPTY_SUBSCRIPTION
+            src.last_error_message = "Source subscription contains no supported proxy nodes"
+            db_session.commit()
+            return error_response(
+                ErrorCode.EMPTY_SUBSCRIPTION,
+                "errors.empty_subscription",
+                status_code=400,
+            )
         src.last_error_code = None
         src.last_error_message = None
         db_session.commit()
         return success_response({
             "nodeCount": len(nodes),
             "types": list({n["type"] for n in nodes}),
+            "sampleNodeNames": [
+                node.get("name", "") for node in nodes[:5] if node.get("name")
+            ],
         })
     except FetchError as exc:
         src.last_error_code = exc.code
@@ -150,3 +163,14 @@ def test_fetch(src_id):
         src.last_error_message = str(exc)
         db_session.commit()
         return error_response(exc.code, str(exc), status_code=400)
+    except (ValueError, RuntimeError) as exc:
+        # Includes an unreadable stored URL or an invalid/missing encryption
+        # key. Return a structured error instead of leaking a generic 500.
+        src.last_error_code = ErrorCode.CONFIG_VALIDATION_FAILED
+        src.last_error_message = str(exc)
+        db_session.commit()
+        return error_response(
+            ErrorCode.CONFIG_VALIDATION_FAILED,
+            "errors.config_validation_failed",
+            status_code=400,
+        )

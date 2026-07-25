@@ -105,8 +105,8 @@ updated_at
 | --- | --- | --- |
 | PK | id | 主键 |
 | UNIQUE | username | 用户名唯一 |
-| INDEX | role | 管理端查询 |
-| INDEX | status | 登录校验 |
+
+说明：当前实现未对 `role`、`status` 建立数据库索引，第一版数据量小，暂不影响查询性能。
 
 实现规则：
 
@@ -135,10 +135,9 @@ updated_at
 | 类型 | 字段 | 说明 |
 | --- | --- | --- |
 | PK | id | 主键 |
-| FK | user_id -> users.id | 用户规则归属 |
-| INDEX | user_id, enabled | 当前用户规则列表 |
-| INDEX | is_system, enabled | 系统默认规则查询 |
-| INDEX | user_id, is_default | 用户默认规则查询 |
+| FK | user_id -> users.id（`ON DELETE CASCADE`） | 用户规则归属 |
+
+说明：当前实现未对 `user_id`、`is_system`、`is_default` 等组合建立数据库索引，均为普通列。
 
 实现规则：
 
@@ -161,11 +160,12 @@ updated_at
 | url_display | string(255) | 是 | - | 域名 + 脱敏摘要 |
 | user_agent | string(512) | 否 | null | 自定义 User Agent，null 表示 None |
 | enabled | boolean | 是 | true | 是否启用 |
+| node_cache_ttl_seconds | integer | 是 | 86400 | 已解析节点缓存时间，范围 600–604800 秒 |
 | last_fetch_at | datetime | 否 | null | 最近拉取时间 |
 | last_error_code | string(64) | 否 | null | 最近错误代码 |
 | last_error_key | string(128) | 否 | null | 最近错误翻译 key |
 | last_error_params | json/text | 否 | null | 最近错误翻译参数，必须脱敏 |
-| last_error_message | string(512) | 否 | null | 最近错误内部摘要，必须脱敏，不作为前端展示文案 |
+| last_error_message | text | 否 | null | 最近错误内部摘要，必须脱敏，不作为前端展示文案 |
 | created_at | datetime | 是 | now | 创建时间 |
 | updated_at | datetime | 是 | now | 更新时间 |
 
@@ -175,9 +175,8 @@ updated_at
 | --- | --- | --- |
 | PK | id | 主键 |
 | FK | user_id -> users.id | 用户归属 |
-| UNIQUE | user_id, name | 同用户下订阅名唯一 |
-| INDEX | user_id, enabled | 当前用户列表 |
-| INDEX | source_url_hash | 去重、排查 |
+
+说明：当前实现未在数据库层建立 `(user_id, name)` 唯一约束或 `source_url_hash` 索引，应用层也未做同用户下订阅名重名校验，允许重名。
 
 实现规则：
 
@@ -188,28 +187,29 @@ updated_at
 
 ## 3.4 conversions
 
-输出订阅 / 转换记录表。保存生成订阅链接所需的配置和最近一次成功 YAML。
+输出订阅 / 转换记录表。保存生成订阅链接所需的配置和最近一次成功输出内容。
 
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
 | id | string(32) | 是 | - | 主键 |
 | user_id | string(32) | 是 | - | 所属用户 |
 | name | string(128) | 是 | - | 输出订阅名称 |
-| rule_id | string(32) | 是 | - | 使用的规则 |
+| rule_id | string(32) | 否 | null | 使用的规则，为空时使用系统默认规则 |
 | auto_rename_nodes | boolean | 是 | false | 是否启用 `订阅名-节点名称` |
+| output_format | string(32) | 是 | `clash_meta` | `clash` / `clash_meta` / `sing_box` |
 | token_hash | string(64) | 是 | - | token hash，用于校验 |
 | token_plain | string(255) | 是 | - | 明文 token，用于复制完整订阅链接 |
 | token_display | string(64) | 是 | - | 脱敏 token 展示 |
 | token_expires_at | datetime | 否 | null | token 过期时间，null 表示永不过期 |
-| node_count | integer | 是 | 0 | 最近成功生成节点数 |
-| last_yaml | mediumtext/text | 否 | null | 最近一次成功生成的 YAML |
+| node_count | integer | 否 | null | 最近成功生成节点数，创建时为 null，首次成功刷新后写入 |
+| last_yaml | mediumtext/text | 否 | null | 最近一次成功生成的 YAML 或 JSON（历史字段名） |
 | last_node_names | json/text | 否 | null | 最近节点名摘要 |
 | last_success_at | datetime | 否 | null | 最近成功刷新时间 |
 | last_refresh_at | datetime | 否 | null | 最近刷新尝试时间 |
 | last_error_code | string(64) | 否 | null | 最近错误代码 |
 | last_error_key | string(128) | 否 | null | 最近错误翻译 key |
-| last_error_params | json/text | 否 | null | 最近错误翻译参数，必须脱敏 |
-| last_error_message | string(512) | 否 | null | 最近错误内部摘要，必须脱敏，不作为前端展示文案 |
+| last_error_params | json/text | 否 | null | 最近错误翻译参数，必须脱敏（当前实现中该字段暂未被写入） |
+| last_error_message | text | 否 | null | 最近错误内部摘要，必须脱敏，不作为前端展示文案 |
 | token_rotated_at | datetime | 否 | null | 最近 token 重置时间 |
 | status | string(20) | 是 | `active` | `active` / `deleted` / `disabled` |
 | created_at | datetime | 是 | now | 创建时间 |
@@ -223,10 +223,8 @@ updated_at
 | FK | user_id -> users.id | 用户归属 |
 | FK | rule_id -> subscription_rules.id | 使用规则 |
 | UNIQUE | token_hash | token 唯一 |
-| INDEX | user_id, status | 当前用户转换记录列表 |
-| INDEX | token_hash, status | `/sub/{token}` 查询 |
-| INDEX | token_expires_at | token 过期状态查询 |
-| INDEX | last_success_at | 列表排序 |
+
+说明：当前实现未对 `(user_id, status)`、`(token_hash, status)`、`token_expires_at`、`last_success_at` 建立数据库索引。
 
 实现规则：
 
@@ -255,9 +253,8 @@ updated_at
 | PK | id | 主键 |
 | FK | conversion_id -> conversions.id | 输出订阅 |
 | FK | source_subscription_id -> source_subscriptions.id | 原始订阅 |
-| UNIQUE | conversion_id, source_subscription_id | 同一输出订阅不得重复选择同一原始订阅 |
-| INDEX | source_subscription_id | 删除原始订阅时检查引用 |
-| INDEX | conversion_id, sort_order | 转换时按用户选择顺序读取 |
+
+说明：当前实现未在数据库层建立 `(conversion_id, source_subscription_id)` 唯一约束，应用层创建/编辑时也未做重复选择去重校验；`source_subscription_id`、`(conversion_id, sort_order)` 也未建立索引。
 
 实现规则：
 
@@ -278,7 +275,7 @@ updated_at
 | filter_keywords | json/text | 是 | `[]` | 排除关键词 |
 | keep_keywords | json/text | 是 | `[]` | 保留关键词 |
 | rename_rules | json/text | 是 | `[]` | 节点重命名规则 |
-| remove_emoji | boolean | 是 | false | 移除 emoji |
+| remove_emoji | boolean | 是 | true | 移除 emoji |
 | remove_multiplier | boolean | 是 | true | 移除倍率信息 |
 | remove_info_nodes | boolean | 是 | true | 移除套餐、流量、到期提示节点 |
 | created_at | datetime | 是 | now | 创建时间 |
@@ -321,11 +318,13 @@ updated_at
 | --- | --- |
 | `site_name` | 网站名 |
 | `site_subtitle` | 网站副标题说明 |
-| `system_output_template` | 系统基础 YAML 输出模板 |
-| `system_default_rule` | 系统默认规则内容 |
+| `site_url` | 网站对外访问地址；为空时使用当前请求的 `http(s)://host` |
+| `system_output_template_clash` | Clash 基础 YAML 输出模板 |
+| `system_output_template_clash_meta` | Clash Meta / Mihomo 基础 YAML 输出模板 |
+| `system_output_template_sing_box` | Sing-Box 基础 JSON 输出模板 |
 | `default_locale` | 系统默认界面语言 |
 | `supported_locales` | 系统支持语言列表 |
-| `cache_ttl_minutes` | 缓存有效期 |
+| `output_cache_ttl_seconds` | 输出订阅缓存时间（秒），范围 0–86400；0 表示禁用 |
 | `request_timeout_seconds` | 请求超时时间 |
 | `max_subscription_size_mb` | 最大订阅响应大小 |
 | `max_node_count` | 单次最大节点数量 |
@@ -335,6 +334,8 @@ updated_at
 | `default_token_days` | 默认 token 有效期 |
 | `max_token_days` | token 最大有效期 |
 
+说明：系统默认订阅规则不保存在 `system_configs` 表中，而是作为 `subscription_rules` 表的一条记录（`is_system=true`、`is_default=true`、`user_id=null`）。
+
 ## 3.8 conversion_logs
 
 转换日志表，用于用户查看错误记录和管理员排查。
@@ -343,13 +344,13 @@ updated_at
 | --- | --- | --- | --- | --- |
 | id | string(32) | 是 | - | 主键 |
 | conversion_id | string(32) | 是 | - | 输出订阅 ID |
-| user_id | string(32) | 是 | - | 所属用户 |
+| user_id | string(32) | 否 | null | 所属用户，用户被删除时置空（`ON DELETE SET NULL`） |
 | action | string(32) | 是 | - | `create` / `refresh` / `manual_refresh` / `token_pull` |
-| success | boolean | 是 | false | 是否成功 |
+| success | boolean | 是 | true | 是否成功，调用方写日志时均显式传入该值 |
 | error_code | string(64) | 否 | null | 错误代码 |
-| error_key | string(128) | 否 | null | 错误翻译 key |
-| error_params | json/text | 否 | null | 错误翻译参数，必须脱敏 |
-| error_message | string(512) | 否 | null | 脱敏内部摘要，不作为前端展示文案 |
+| error_key | string(128) | 否 | null | 错误翻译 key（当前实现中该字段暂未被写入） |
+| error_params | json/text | 否 | null | 错误翻译参数，必须脱敏（当前实现中该字段暂未被写入） |
+| error_message | text | 否 | null | 脱敏内部摘要，不作为前端展示文案 |
 | node_count | integer | 否 | null | 节点数量 |
 | created_at | datetime | 是 | now | 创建时间 |
 
@@ -359,10 +360,9 @@ updated_at
 | --- | --- | --- |
 | PK | id | 主键 |
 | FK | conversion_id -> conversions.id | 输出订阅 |
-| FK | user_id -> users.id | 用户归属 |
-| INDEX | conversion_id, created_at | 详情页日志 |
-| INDEX | user_id, created_at | 当前用户日志 |
-| INDEX | success, error_code | 管理端排查 |
+| FK | user_id -> users.id（`ON DELETE SET NULL`） | 用户归属 |
+
+说明：当前实现未对 `(conversion_id, created_at)`、`(user_id, created_at)`、`(success, error_code)` 建立数据库索引。
 
 ## 4. 关系说明
 
@@ -395,17 +395,16 @@ erDiagram
 | 项目 | SQLite | MySQL |
 | --- | --- | --- |
 | boolean | integer 0/1 | tinyint(1) |
-| JSON | TEXT | JSON |
-| YAML 缓存 | TEXT | MEDIUMTEXT |
-| 外键 | 需要启用 `PRAGMA foreign_keys=ON` | 默认支持 |
-| 时间精度 | DateTime | DATETIME(6) |
+| JSON | TEXT | JSON/TEXT（当前实现统一使用通用 `Text` 或 `TypeDecorator`，未使用 MySQL `JSON` 类型） |
+| 最近成功输出 | TEXT | TEXT（当前实现未使用 `MEDIUMTEXT`，MySQL 下 `last_yaml` 受通用 TEXT 约 64KB 上限约束） |
+| 外键 | 未显式启用 `PRAGMA foreign_keys=ON` | 默认支持 |
+| 时间精度 | DateTime | DATETIME |
 
 实现建议：
 
-- 通过 SQLAlchemy migration 保持 schema 一致。
 - 不依赖数据库特定 JSON 查询能力。
 - 不使用 MySQL 专属字段类型作为业务前提。
-- SQLite 开发环境也必须开启外键约束。
+- 若后续要依赖外键约束保护数据一致性，需在 SQLite 连接时显式启用 `PRAGMA foreign_keys=ON`（当前实现尚未启用）；生产环境使用大体积 YAML/JSON 输出时，建议评估是否需要将相关字段迁移为 MySQL `MEDIUMTEXT`。
 
 ## 7. 初始化数据
 
@@ -434,14 +433,14 @@ erDiagram
 | conversions | last_error_params | 不得包含完整 URL、完整 token 或敏感 query |
 | conversion_logs | error_params | 不得包含完整 URL、完整 token 或敏感 query |
 
-## 9. 建议迁移顺序
+## 9. 建表与 schema 升级方式
 
-1. 创建 `users`。
-2. 创建 `subscription_rules`。
-3. 创建 `source_subscriptions`。
-4. 创建 `conversions`。
-5. 创建 `conversion_sources`。
-6. 创建 `user_settings`。
-7. 创建 `system_configs`。
-8. 创建 `conversion_logs`。
-9. 写入初始化数据。
+当前版本未使用 Alembic 做正式的数据库迁移（`backend/migrations/` 下只有 `env.py` 脚手架，没有 `versions/` 目录和迁移版本文件；`requirements.txt` 中声明了 `alembic` 依赖，但项目尚未实际驱动它）。
+
+实际机制：
+
+1. 应用启动时，`extensions.init_db()` 调用 `Base.metadata.create_all()`，按 SQLAlchemy 模型一次性创建全部缺失的表，无需手动指定建表顺序（外键关系由 SQLAlchemy 自动处理）。
+2. 随后调用内部函数 `_apply_schema_updates()`，通过 `inspector.get_columns()` 检测个别历史新增字段（如 `conversions.output_format`、`source_subscriptions.node_cache_ttl_seconds`）是否已存在，缺失则执行幂等的 `ALTER TABLE ... ADD COLUMN`，用于兼容从旧版本升级、尚未包含该字段的既有数据库。
+3. 执行 `flask --app run init-admin` 写入初始化数据：管理员用户、系统默认订阅规则、系统输出模板（Clash / Clash Meta / Sing-Box 三份）、系统配置默认值。
+
+后续若引入正式的 Alembic 迁移流程，需要先补齐 `alembic.ini` 与 `versions/` 目录，并将 `_apply_schema_updates()` 中的手工补丁迁移为标准迁移脚本。

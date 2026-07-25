@@ -10,13 +10,19 @@ from app.models.conversion_source import ConversionSource
 from app.models.conversion_log import ConversionLog
 from app.models.source_subscription import SourceSubscription
 from app.models.subscription_rule import SubscriptionRule
-from app.services.crypto_service import decrypt_url
-from app.services.safe_fetcher import fetch_url, FetchError
+from app.services.safe_fetcher import FetchError
 from app.services.token_service import generate_token, hash_token, display_token
-from app.parsers.detector import detect_and_parse, DetectionError
+from app.parsers.detector import DetectionError
 from app.services.node_pipeline import run_pipeline, resolve_name_conflicts
-from app.services.yaml_generator import generate_yaml
+from app.services.yaml_generator import compatible_nodes, generate_config
+from app.services.output_formats import DEFAULT_OUTPUT_FORMAT, validate_output_format
 from app.services.setup_service import get_config_value
+from app.services.source_subscription_service import get_or_fetch_source_nodes
+from app.services.subscription_cache import (
+    get_cached_output_subscription,
+    invalidate_cached_output_subscription,
+    set_cached_output_subscription,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +41,8 @@ class ConversionError(Exception):
 
 def create_conversion(user_id: str, name: str, source_ids: list,
                       rule_id: str = None, auto_rename: bool = False,
-                      token_days: int = None) -> Conversion:
+                      token_days: int = None,
+                      output_format: str = DEFAULT_OUTPUT_FORMAT) -> Conversion:
     """
     Create a new conversion record with a freshly generated token.
     Does NOT perform the initial fetch/build (caller must call refresh).
@@ -53,6 +60,7 @@ def create_conversion(user_id: str, name: str, source_ids: list,
         name=name,
         rule_id=rule_id,
         auto_rename_nodes=auto_rename,
+        output_format=validate_output_format(output_format),
         token_hash=hash_token(token),
         token_plain=token,
         token_display=display_token(token),
@@ -82,6 +90,13 @@ def update_conversion(conv: Conversion, user_id: str, data: dict) -> Conversion:
         conv.rule_id = data["ruleId"]
     if "autoRenameNodes" in data:
         conv.auto_rename_nodes = data["autoRenameNodes"]
+    if "outputFormat" in data:
+        output_format = validate_output_format(data["outputFormat"])
+        if output_format != conv.output_format:
+            conv.output_format = output_format
+            # Never serve a cached config generated for the previous platform.
+            conv.last_yaml = None
+            conv.last_success_at = None
 
     if "sourceIds" in data:
         source_ids = data["sourceIds"]
@@ -99,12 +114,14 @@ def update_conversion(conv: Conversion, user_id: str, data: dict) -> Conversion:
             db_session.add(cs)
 
     db_session.commit()
+    invalidate_cached_output_subscription(conv.id)
     return conv
 
 
 def delete_conversion(conv: Conversion):
     conv.status = "deleted"
     db_session.commit()
+    invalidate_cached_output_subscription(conv.id)
 
 
 def rotate_token(conv: Conversion, token_days: int = None) -> str:
@@ -133,7 +150,7 @@ def update_token_expiration(conv: Conversion, token_days: int = None):
 
 def refresh_conversion(conv: Conversion, action: str = "refresh") -> Conversion:
     """
-    Fetch all source subscriptions, parse nodes, run pipeline, generate YAML.
+    Resolve source nodes from their independent caches, then generate config.
     Updates conversion record and writes a ConversionLog entry.
     """
     conv.last_refresh_at = _utcnow()
@@ -141,6 +158,8 @@ def refresh_conversion(conv: Conversion, action: str = "refresh") -> Conversion:
     max_nodes = int(get_config_value("max_node_count", 500))
 
     all_nodes = []
+    successful_sources = 0
+    source_errors = []
     sources = sorted(conv.conversion_sources, key=lambda cs: cs.sort_order)
 
     for cs in sources:
@@ -148,28 +167,39 @@ def refresh_conversion(conv: Conversion, action: str = "refresh") -> Conversion:
         if not src or not src.enabled:
             continue
         try:
-            url = decrypt_url(src.source_url_encrypted)
-            raw_data = fetch_url(url, user_agent=src.user_agent)
-            nodes = detect_and_parse(raw_data)
+            nodes, cache_hit = get_or_fetch_source_nodes(src)
         except FetchError as exc:
             logger.warning("Fetch failed for src=%s: %s", src.id, exc)
             src.last_error_code = exc.code
             src.last_error_message = str(exc)
+            source_errors.append((exc.code, str(exc)))
             continue
         except DetectionError as exc:
             logger.warning("Parse failed for src=%s: %s", src.id, exc)
             src.last_error_code = exc.code
             src.last_error_message = str(exc)
+            source_errors.append((exc.code, str(exc)))
             continue
         except Exception as exc:
             logger.exception("Unexpected error for src=%s", src.id)
             src.last_error_code = ErrorCode.SERVER_ERROR
             src.last_error_message = str(exc)
+            source_errors.append((ErrorCode.SERVER_ERROR, str(exc)))
             continue
 
-        src.last_fetch_at = _utcnow()
-        src.last_error_code = None
-        src.last_error_message = None
+        if not nodes:
+            message = "Source subscription contains no supported proxy nodes"
+            logger.warning("Empty subscription for src=%s", src.id)
+            src.last_error_code = ErrorCode.EMPTY_SUBSCRIPTION
+            src.last_error_message = message
+            source_errors.append((ErrorCode.EMPTY_SUBSCRIPTION, message))
+            continue
+
+        successful_sources += 1
+        if not cache_hit:
+            src.last_fetch_at = _utcnow()
+            src.last_error_code = None
+            src.last_error_message = None
 
         # Per-source pipeline (auto-rename uses source name)
         processed = run_pipeline(
@@ -180,8 +210,30 @@ def refresh_conversion(conv: Conversion, action: str = "refresh") -> Conversion:
         )
         all_nodes.extend(processed)
 
+    if successful_sources == 0:
+        if source_errors:
+            error_code, error_message = source_errors[0]
+        elif not sources:
+            error_code = ErrorCode.NO_SOURCE_SUBSCRIPTION_SELECTED
+            error_message = "No source subscriptions selected"
+        else:
+            error_code = ErrorCode.EMPTY_SUBSCRIPTION
+            error_message = "No enabled source subscriptions produced proxy nodes"
+        _write_error(conv, user_settings, action, error_code, error_message)
+        db_session.commit()
+        raise ConversionError(error_code, error_message)
+
     # Final dedup across all sources
     all_nodes = resolve_name_conflicts(all_nodes)
+
+    if not all_nodes:
+        error_message = "All proxy nodes were removed by the node filters"
+        _write_error(
+            conv, user_settings, action,
+            ErrorCode.EMPTY_SUBSCRIPTION, error_message,
+        )
+        db_session.commit()
+        raise ConversionError(ErrorCode.EMPTY_SUBSCRIPTION, error_message)
 
     # Enforce node count limit
     if len(all_nodes) > max_nodes:
@@ -199,9 +251,26 @@ def refresh_conversion(conv: Conversion, action: str = "refresh") -> Conversion:
         from app.services.setup_service import DEFAULT_SYSTEM_RULE_CONTENT
         rule_content = DEFAULT_SYSTEM_RULE_CONTENT
 
-    # Generate YAML
+    output_format = conv.output_format or DEFAULT_OUTPUT_FORMAT
+    output_nodes = compatible_nodes(all_nodes, output_format)
+    if not output_nodes:
+        error_message = (
+            f"No proxy nodes are compatible with output format: {output_format}"
+        )
+        _write_error(
+            conv, user_settings, action,
+            ErrorCode.UNSUPPORTED_PROTOCOL, error_message,
+        )
+        db_session.commit()
+        raise ConversionError(ErrorCode.UNSUPPORTED_PROTOCOL, error_message)
+
+    # Generate the platform-specific output config.
     try:
-        yaml_str = generate_yaml(all_nodes, rule_content)
+        config_str = generate_config(
+            output_nodes,
+            rule_content,
+            output_format=output_format,
+        )
     except Exception as exc:
         logger.exception("YAML generation failed for conv=%s", conv.id)
         _write_error(conv, user_settings, action, ErrorCode.YAML_GENERATE_FAILED, str(exc))
@@ -209,24 +278,54 @@ def refresh_conversion(conv: Conversion, action: str = "refresh") -> Conversion:
         raise ConversionError(ErrorCode.YAML_GENERATE_FAILED, str(exc)) from exc
 
     # Persist result
-    conv.last_yaml = yaml_str
-    conv.node_count = len(all_nodes)
-    conv.last_node_names = json.dumps([n["name"] for n in all_nodes], ensure_ascii=False)
+    conv.last_yaml = config_str
+    conv.node_count = len(output_nodes)
+    conv.last_node_names = json.dumps(
+        [n["name"] for n in output_nodes], ensure_ascii=False
+    )
     conv.last_success_at = _utcnow()
     conv.last_error_code = None
     conv.last_error_message = None
 
-    _write_log(conv, action=action, success=True, node_count=len(all_nodes))
+    _write_log(conv, action=action, success=True, node_count=len(output_nodes))
     db_session.commit()
     return conv
 
 
-def get_yaml_for_token(token: str) -> str:
-    """
-    Return the YAML for a conversion identified by token.
-    Uses cache when fresh; refreshes when stale.
-    Falls back to last_yaml if refresh fails and fallback is enabled.
-    """
+def get_or_generate_config(
+    conv: Conversion,
+    action: str = "refresh",
+    force: bool = False,
+) -> tuple[str, str, str]:
+    """Return Redis-cached config or generate and cache a new one."""
+    cache_ttl_seconds = int(
+        get_config_value("output_cache_ttl_seconds", 86400)
+    )
+    if not force and cache_ttl_seconds > 0:
+        cached = get_cached_output_subscription(conv.id)
+        if cached is not None:
+            logger.debug("Serving Redis-cached config for conv=%s", conv.id)
+            _write_log(
+                conv,
+                action=action,
+                success=True,
+                node_count=conv.node_count,
+            )
+            db_session.commit()
+            return (
+                cached,
+                conv.output_format or DEFAULT_OUTPUT_FORMAT,
+                conv.name,
+            )
+
+    refresh_conversion(conv, action=action)
+    if cache_ttl_seconds > 0:
+        set_cached_output_subscription(conv.id, conv.last_yaml, cache_ttl_seconds)
+    return conv.last_yaml, conv.output_format or DEFAULT_OUTPUT_FORMAT, conv.name
+
+
+def get_config_for_token(token: str) -> tuple[str, str, str]:
+    """Return cached or newly generated config for a subscription token."""
     token_hash = hash_token(token)
     conv: Conversion = db_session.query(Conversion).filter(
         Conversion.token_hash == token_hash,
@@ -236,33 +335,24 @@ def get_yaml_for_token(token: str) -> str:
     if conv is None:
         raise ConversionError(ErrorCode.TOKEN_INVALID, "Invalid token")
 
-    now = _utcnow()
-
     # Check expiry
+    now = _utcnow()
     if conv.token_expires_at and now > conv.token_expires_at:
         raise ConversionError(ErrorCode.TOKEN_EXPIRED, "Token has expired")
 
-    # Check cache
-    cache_ttl = int(get_config_value("cache_ttl_minutes", 60))
-    if conv.last_success_at and conv.last_yaml:
-        age_minutes = (now - conv.last_success_at).total_seconds() / 60
-        if age_minutes < cache_ttl:
-            logger.debug("Serving cached YAML for conv=%s (age=%.1fm)", conv.id, age_minutes)
-            _write_log(conv, action="token_pull", success=True, node_count=conv.node_count)
-            db_session.commit()
-            return conv.last_yaml
-
-    # Cache stale — refresh
     try:
-        refresh_conversion(conv, action="token_pull")
-        return conv.last_yaml
+        return get_or_generate_config(conv, action="token_pull")
     except ConversionError as exc:
         fallback = get_config_value("fallback_to_last_success", True)
         if fallback and conv.last_yaml:
             logger.warning(
                 "Refresh failed for conv=%s; serving stale YAML. error=%s", conv.id, exc
             )
-            return conv.last_yaml
+            return (
+                conv.last_yaml,
+                conv.output_format or DEFAULT_OUTPUT_FORMAT,
+                conv.name,
+            )
         raise
 
 

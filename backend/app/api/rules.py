@@ -10,7 +10,7 @@ from app.services.auth_service import login_required, get_current_user
 from app.services.rule_service import (
     create_rule, update_rule, delete_rule, validate_rule_content, RuleValidationError,
 )
-from app.services.yaml_generator import generate_yaml
+from app.services.yaml_generator import generate_config
 
 bp = Blueprint("rules", __name__)
 
@@ -173,7 +173,7 @@ def preview_new_rule():
     content = raw.get("content", "")
     try:
         validate_rule_content(content)
-        yaml_str = generate_yaml([], content)
+        yaml_str = generate_config([], content)
         return success_response({"yaml": yaml_str})
     except RuleValidationError as exc:
         return error_response(exc.code, "errors.configValidationFailed",
@@ -194,7 +194,7 @@ def preview_existing_rule(rule_id):
     content = raw.get("content", rule.content)
     try:
         validate_rule_content(content)
-        yaml_str = generate_yaml([], content)
+        yaml_str = generate_config([], content)
         return success_response({"yaml": yaml_str})
     except RuleValidationError as exc:
         return error_response(exc.code, "errors.configValidationFailed",

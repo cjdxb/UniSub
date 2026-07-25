@@ -2,7 +2,7 @@
 import secrets
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, String, Text, Boolean, DateTime, ForeignKey
+from sqlalchemy import Column, String, Text, Boolean, DateTime, ForeignKey, Integer
 from sqlalchemy.orm import relationship
 
 from app.extensions import Base
@@ -25,6 +25,12 @@ class SourceSubscription(Base):
     url_display = Column(String(255), nullable=False)   # domain + redacted digest
     user_agent = Column(String(512), nullable=True)
     enabled = Column(Boolean, nullable=False, default=True)
+    node_cache_ttl_seconds = Column(
+        Integer,
+        nullable=False,
+        default=86400,
+        server_default="86400",
+    )
 
     last_fetch_at = Column(DateTime, nullable=True)
     last_error_code = Column(String(64), nullable=True)
@@ -49,6 +55,7 @@ class SourceSubscription(Base):
             "urlDisplay": self.url_display,
             "userAgent": self.user_agent,
             "enabled": self.enabled,
+            "nodeCacheTtlSeconds": self.node_cache_ttl_seconds,
             "lastFetchAt": self.last_fetch_at.isoformat() if self.last_fetch_at else None,
             "lastErrorCode": self.last_error_code,
             "lastErrorKey": self.last_error_key,

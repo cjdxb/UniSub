@@ -2,6 +2,12 @@
 import logging
 from urllib.parse import urlparse, parse_qs, unquote
 
+from app.parsers.protocols.common import (
+    add_tls_fields,
+    add_transport_fields,
+    first_param,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -15,35 +21,16 @@ def parse_vless(url: str) -> dict:
     host = parsed.hostname or ""
     port = parsed.port or 443
     fragment = unquote(parsed.fragment) if parsed.fragment else "VLESS Node"
-    params = parse_qs(parsed.query)
+    params = parse_qs(parsed.query, keep_blank_values=True)
 
     def _p(key, default=""):
-        vals = params.get(key, [])
-        return vals[0] if vals else default
+        return first_param(params, key, default=default)
 
     network = _p("type", "tcp")
     tls_str = _p("security", "none")
-    tls = tls_str in ("tls", "reality")
-    sni = _p("sni", "")
+    tls = tls_str in ("tls", "xtls", "reality")
+    sni = first_param(params, "sni", "servername")
     fp = _p("fp", "")
-
-    ws_opts = {}
-    if network == "ws":
-        ws_opts = {
-            "path": _p("path", "/"),
-            "headers": {"Host": _p("host", host)},
-        }
-
-    grpc_opts = {}
-    if network == "grpc":
-        grpc_opts = {"grpc-service-name": _p("serviceName", "")}
-
-    reality_opts = {}
-    if tls_str == "reality":
-        reality_opts = {
-            "public-key": _p("pbk", ""),
-            "short-id": _p("sid", ""),
-        }
 
     raw = {
         "name": fragment,
@@ -51,20 +38,28 @@ def parse_vless(url: str) -> dict:
         "server": host,
         "port": port,
         "uuid": uuid,
-        "tls": tls,
-        "network": network,
     }
-    if sni:
-        raw["servername"] = sni
-    if fp:
-        raw["client-fingerprint"] = fp
-    if network == "ws" and ws_opts:
-        raw["ws-opts"] = ws_opts
-    if network == "grpc" and grpc_opts:
-        raw["grpc-opts"] = grpc_opts
-    if reality_opts:
-        raw["reality-opts"] = reality_opts
-        raw["tls"] = True
+    encryption = _p("encryption", "")
+    if encryption:
+        raw["encryption"] = encryption
+    flow = _p("flow", "")
+    if flow:
+        raw["flow"] = flow
+    packet_encoding = first_param(params, "packetEncoding", "packet-encoding")
+    if packet_encoding:
+        raw["packet-encoding"] = packet_encoding
+
+    add_tls_fields(
+        raw,
+        params,
+        security=tls_str,
+        server_name=sni,
+        fingerprint=fp,
+    )
+    network = add_transport_fields(raw, network, _p)
+    ws_opts = raw.get("ws-opts", {})
+    grpc_opts = raw.get("grpc-opts", {})
+    reality_opts = raw.get("reality-opts", {})
 
     return {
         "name": fragment,

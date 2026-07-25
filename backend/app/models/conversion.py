@@ -6,6 +6,7 @@ from sqlalchemy import Column, String, Text, Boolean, DateTime, Integer, Foreign
 from sqlalchemy.orm import relationship
 
 from app.extensions import Base
+from app.services.output_formats import DEFAULT_OUTPUT_FORMAT
 
 
 def _utcnow():
@@ -22,6 +23,10 @@ class Conversion(Base):
     name = Column(String(128), nullable=False)
     rule_id = Column(String(32), ForeignKey("subscription_rules.id"), nullable=True)
     auto_rename_nodes = Column(Boolean, nullable=False, default=False)
+    output_format = Column(
+        String(32), nullable=False, default=DEFAULT_OUTPUT_FORMAT,
+        server_default=DEFAULT_OUTPUT_FORMAT,
+    )
 
     token_hash = Column(String(64), unique=True, nullable=False)
     token_plain = Column(String(255), nullable=False)
@@ -64,6 +69,7 @@ class Conversion(Base):
             "name": self.name,
             "ruleId": self.rule_id,
             "autoRenameNodes": self.auto_rename_nodes,
+            "outputFormat": self.output_format or DEFAULT_OUTPUT_FORMAT,
             "tokenDisplay": self.token_display,
             "tokenExpiresAt": self.token_expires_at.isoformat() if self.token_expires_at else None,
             "tokenRotatedAt": self.token_rotated_at.isoformat() if self.token_rotated_at else None,

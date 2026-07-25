@@ -19,6 +19,7 @@ import {
   ApiError,
   type SourceSubscription,
   type Rule,
+  type OutputFormat,
 } from '@/api'
 import { toast } from '@/composables/toast'
 
@@ -33,6 +34,7 @@ const name = ref('')
 const sel = ref<string[]>([])
 const ruleId = ref<string>('')
 const autoRename = ref(false)
+const outputFormat = ref<OutputFormat>('clash_meta')
 const nameErr = ref('')
 const converting = ref(false)
 
@@ -72,6 +74,13 @@ function sourceName(id: string) {
 function ruleName(id: string) {
   return rules.value.find((r) => r.id === id)?.name || '—'
 }
+function outputFormatName(value: OutputFormat) {
+  return {
+    clash: 'Clash',
+    clash_meta: 'Clash Meta / Mihomo / OpenClash',
+    sing_box: 'Sing-Box',
+  }[value]
+}
 
 function next() {
   if (!name.value.trim()) {
@@ -95,6 +104,7 @@ async function convert() {
       sourceIds: sel.value,
       ruleId: ruleId.value || null,
       autoRenameNodes: autoRename.value,
+      outputFormat: outputFormat.value,
     })
     router.replace({ name: 'conversion-detail', params: { id: res.conversionId }, query: { created: '1' } })
   } catch (e) {
@@ -201,6 +211,22 @@ async function convert() {
           </div>
         </div>
 
+        <Field
+          :label="t('目标平台')"
+          required
+          :hint="outputFormat === 'sing_box'
+            ? t('生成 Sing-Box JSON 配置，并自动转换可兼容的分流规则。')
+            : outputFormat === 'clash'
+              ? t('生成传统 Clash YAML；不兼容的 VLESS 等节点会被过滤。')
+              : t('生成 Clash Meta / Mihomo YAML，支持 VLESS、Reality 等扩展。')"
+        >
+          <SelectInput v-model="outputFormat">
+            <option value="clash_meta">Clash Meta / Mihomo / OpenClash</option>
+            <option value="clash">Clash</option>
+            <option value="sing_box">Sing-Box</option>
+          </SelectInput>
+        </Field>
+
         <div class="setting-row" :style="{ borderTop: '1px solid var(--border)', paddingBottom: 0 }">
           <div class="meta">
             <div class="t">{{ t('自动重命名节点') }}</div>
@@ -229,6 +255,7 @@ async function convert() {
           </div>
         </div>
         <div class="row between summary-row"><span class="muted">{{ t('使用规则') }}</span><div>{{ ruleName(ruleId) }}</div></div>
+        <div class="row between summary-row"><span class="muted">{{ t('目标平台') }}</span><div>{{ outputFormatName(outputFormat) }}</div></div>
         <div class="row between summary-row">
           <span class="muted">{{ t('自动重命名') }}</span>
           <div><Badge :tone="autoRename ? 'success' : 'neutral'">{{ autoRename ? t('已开启') : t('已关闭') }}</Badge></div>

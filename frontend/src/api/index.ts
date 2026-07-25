@@ -6,12 +6,13 @@ import type {
   ConversionLog,
   CreateConversionResult,
   I18nConfig,
+  OutputFormat,
   Rule,
   RuleValidationResult,
+  RefreshSourceResult,
   SourceSubscription,
   SubscriptionLink,
   SystemSettings,
-  TestFetchResult,
   User,
   UserSettings,
 } from './types'
@@ -44,6 +45,7 @@ export interface SourcePayload {
   name: string
   url?: string
   userAgent?: string | null
+  nodeCacheTtlSeconds: number
 }
 export const sourcesApi = {
   list: (page = 1, pageSize = 100) =>
@@ -53,7 +55,8 @@ export const sourcesApi = {
   update: (id: string, payload: SourcePayload) =>
     api.put<SourceSubscription>(`/api/source-subscriptions/${id}`, payload),
   remove: (id: string) => api.delete<Record<string, never>>(`/api/source-subscriptions/${id}`),
-  testFetch: (id: string) => api.post<TestFetchResult>(`/api/source-subscriptions/${id}/test-fetch`),
+  refresh: (id: string) =>
+    api.post<RefreshSourceResult>(`/api/source-subscriptions/${id}/refresh`),
 }
 
 /* ---------- conversions (output subscriptions) ---------- */
@@ -62,6 +65,7 @@ export interface CreateConversionPayload {
   sourceIds: string[]
   ruleId?: string | null
   autoRenameNodes: boolean
+  outputFormat: OutputFormat
   tokenDays?: number | null
 }
 export const conversionsApi = {
@@ -76,7 +80,10 @@ export const conversionsApi = {
     api.post<{ nodeCount: number; sampleNodeNames: string[]; lastSuccessAt: string }>(
       `/api/conversions/${id}/refresh`,
     ),
-  preview: (id: string) => api.get<{ yaml: string }>(`/api/conversions/${id}/preview`),
+  preview: (id: string) =>
+    api.get<{ content: string; outputFormat: OutputFormat }>(
+      `/api/conversions/${id}/preview`,
+    ),
   downloadUrl: (id: string) => `/api/conversions/${id}/download`,
   subscriptionLink: (id: string) => api.get<SubscriptionLink>(`/api/conversions/${id}/subscription-link`),
   rotateToken: (id: string, tokenDays?: number | null) =>
@@ -121,10 +128,17 @@ export const adminApi = {
     api.post<RuleValidationResult>('/api/admin/system-rules/validate', { content }),
   previewSystemRules: (content: string) => api.post<{ yaml: string }>('/api/admin/system-rules/preview', { content }),
 
-  getTemplate: () => api.get<ContentWithMeta>('/api/admin/template'),
-  updateTemplate: (content: string) => api.put<Record<string, never>>('/api/admin/template', { content }),
-  validateTemplate: (content: string) => api.post<RuleValidationResult>('/api/admin/template/validate', { content }),
-  previewTemplate: (content: string) => api.post<{ yaml: string }>('/api/admin/template/preview', { content }),
+  getTemplate: (outputFormat: OutputFormat) =>
+    api.get<ContentWithMeta>('/api/admin/template', { params: { platform: outputFormat } }),
+  updateTemplate: (content: string, outputFormat: OutputFormat) =>
+    api.put<Record<string, never>>('/api/admin/template', { content, outputFormat }),
+  validateTemplate: (content: string, outputFormat: OutputFormat) =>
+    api.post<RuleValidationResult>('/api/admin/template/validate', { content, outputFormat }),
+  previewTemplate: (content: string, outputFormat: OutputFormat) =>
+    api.post<{ content: string; outputFormat: OutputFormat }>(
+      '/api/admin/template/preview',
+      { content, outputFormat },
+    ),
 
   getSettings: () => api.get<SystemSettings>('/api/admin/settings'),
   updateSettings: (payload: SystemSettings) => api.put<Record<string, never>>('/api/admin/settings', payload),

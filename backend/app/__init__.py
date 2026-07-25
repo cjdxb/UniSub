@@ -1,15 +1,12 @@
 """Flask application factory."""
 import os
 from flask import Flask
-from dotenv import load_dotenv
 
 from .extensions import Session_ext, init_db
 
 
 def create_app(config_override=None):
     """Create and configure the Flask application."""
-    load_dotenv()
-
     from .config import get_config
 
     app = Flask(__name__)
@@ -25,6 +22,11 @@ def create_app(config_override=None):
     # Initialize extensions
     Session_ext.init_app(app)
     init_db(app)
+
+    # Keep untouched built-in defaults current while preserving administrator
+    # edits and all user-created rules.
+    from .services.setup_service import upgrade_system_defaults
+    upgrade_system_defaults()
 
     # Register blueprints
     _register_blueprints(app)

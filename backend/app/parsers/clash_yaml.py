@@ -6,7 +6,19 @@ import yaml
 logger = logging.getLogger(__name__)
 
 # Supported proxy types in Clash/Mihomo format
-SUPPORTED_TYPES = {"ss", "vmess", "vless", "trojan", "ssr"}
+SUPPORTED_TYPES = {
+    "ss",
+    "vmess",
+    "vless",
+    "trojan",
+    "ssr",
+    "anytls",
+    "hysteria",
+    "hysteria2",
+    "tuic",
+    "mieru",
+}
+TLS_BY_DEFAULT = {"trojan", "anytls", "hysteria", "hysteria2", "tuic"}
 
 
 def parse_clash_yaml(data: bytes) -> list:
@@ -39,8 +51,12 @@ def parse_clash_yaml(data: bytes) -> list:
 
         name = proxy.get("name", "Unknown")
         server = proxy.get("server", "")
-        port = int(proxy.get("port", 0))
-        tls = bool(proxy.get("tls", False))
+        port = int(proxy.get("port") or 0)
+        tls = bool(
+            proxy.get("tls", False)
+            or proxy.get("reality-opts")
+            or ptype in TLS_BY_DEFAULT
+        )
         sni = proxy.get("sni", "") or proxy.get("servername", "")
         network = proxy.get("network", "tcp")
 
@@ -50,7 +66,11 @@ def parse_clash_yaml(data: bytes) -> list:
             "server": server,
             "port": port,
             "cipher": proxy.get("cipher", ""),
-            "password": proxy.get("password", ""),
+            "password": (
+                proxy.get("password", "")
+                or proxy.get("auth-str", "")
+                or proxy.get("token", "")
+            ),
             "uuid": proxy.get("uuid", ""),
             "tls": tls,
             "sni": sni,

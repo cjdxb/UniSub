@@ -7,7 +7,7 @@ import { t } from '@/i18n'
 const emit = defineEmits<{ (e: 'close'): void }>()
 
 const rows: { code: string; tone: string; title: string; desc: string }[] = [
-  { code: '200', tone: 'success', title: t('Token 有效'), desc: t('返回 YAML 配置（缓存未过期直接返回，过期则重新拉取转换）。') },
+  { code: '200', tone: 'success', title: t('Token 有效'), desc: t('输出缓存命中时直接返回；未命中时使用节点缓存生成。') },
   { code: '200', tone: 'warning', title: t('刷新失败 + 允许回退'), desc: t('返回上一次成功的 YAML，响应头标注 X-Cache: stale。') },
   { code: '403', tone: 'danger', title: t('Token 无效 / 已过期'), desc: t('Body 为空，不泄露订阅是否存在或用户信息。') },
   { code: '502', tone: 'danger', title: t('刷新失败 + 不允许回退'), desc: t('返回错误，不包含任何订阅内容。') },
@@ -23,7 +23,7 @@ const rows: { code: string; tone: string; title: string; desc: string }[] = [
   >
     <div class="stack gap-14">
       <Banner tone="accent">
-        {{ t('将输出订阅链接填入 OpenClash / Clash Meta / Mihomo / Sing-box，即可自动获取并定时刷新配置。') }}
+        {{ t('创建输出订阅时选择目标平台，再将链接填入对应客户端，即可自动获取并定时刷新配置。') }}
       </Banner>
       <div class="stack gap-10">
         <div

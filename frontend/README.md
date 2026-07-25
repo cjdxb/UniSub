@@ -36,7 +36,9 @@ src/
 ## 开发
 
 前端默认通过 Vite 代理把 `/api` 与 `/sub` 转发到后端（默认 `http://127.0.0.1:5001`，
-可用 `VITE_API_TARGET` 覆盖）。请先启动 `backend/`（Flask）。
+可用 `VITE_API_TARGET` 覆盖）。代理会保留前端 Host，因此后端生成的订阅链接仍指向前端
+（例如 `http://localhost:5173/sub/...`），再由前端入口转发拉取，不会暴露后端端口。
+请先启动 `backend/`（Flask）。
 
 ```bash
 cd frontend

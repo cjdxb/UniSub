@@ -11,9 +11,13 @@ from app.schemas.conversion import CreateConversionSchema, UpdateConversionSchem
 from app.services.auth_service import login_required, get_current_user
 from app.services.conversion_service import (
     create_conversion, update_conversion, delete_conversion,
-    refresh_conversion, rotate_token, update_token_expiration, ConversionError,
+    get_or_generate_config, rotate_token, update_token_expiration, ConversionError,
 )
-from app.services.setup_service import get_config_value
+from app.services.setup_service import get_config_value, get_site_base_url
+from app.services.output_formats import (
+    attachment_content_disposition,
+    output_format_meta,
+)
 from pydantic import ValidationError
 
 bp = Blueprint("conversions", __name__)
@@ -33,17 +37,17 @@ def _source_info(conv: Conversion):
     ]
 
 
-def _subscription_url_masked(conv: Conversion, request_host: str) -> str:
-    return f"https://{request_host}/sub/****{conv.token_plain[-4:]}"
+def _subscription_url_masked(conv: Conversion, base_url: str) -> str:
+    return f"{base_url}/sub/****{conv.token_plain[-4:]}"
 
 
-def _subscription_url_full(conv: Conversion, request_host: str) -> str:
-    return f"https://{request_host}/sub/{conv.token_plain}"
+def _subscription_url_full(conv: Conversion, base_url: str) -> str:
+    return f"{base_url}/sub/{conv.token_plain}"
 
 
-def _conv_to_dict(conv: Conversion, host: str, include_sources=True):
+def _conv_to_dict(conv: Conversion, base_url: str, include_sources=True):
     d = conv.to_dict()
-    d["subscriptionUrlMasked"] = _subscription_url_masked(conv, host)
+    d["subscriptionUrlMasked"] = _subscription_url_masked(conv, base_url)
     if include_sources:
         d["sourceSubscriptions"] = _source_info(conv)
     rule_name = conv.rule.name if conv.rule else None
@@ -73,8 +77,11 @@ def list_conversions():
         .order_by(Conversion.created_at.desc())
     )
     items, total = paginate_query(query, page, page_size)
-    host = request.host
-    return list_response(items, page, page_size, total, serializer=lambda x: _conv_to_dict(x, host))
+    base_url = get_site_base_url(request.host_url)
+    return list_response(
+        items, page, page_size, total,
+        serializer=lambda x: _conv_to_dict(x, base_url),
+    )
 
 
 @bp.post("/api/conversions")
@@ -101,19 +108,21 @@ def create_conversion_view():
             rule_id=payload.ruleId,
             auto_rename=payload.autoRenameNodes,
             token_days=token_days,
+            output_format=payload.outputFormat,
         )
-        conv = refresh_conversion(conv, action="create")
+        get_or_generate_config(conv, action="create", force=True)
     except ConversionError as exc:
         return error_response(exc.code, f"errors.{exc.code.lower()}", status_code=400)
 
-    host = request.host
+    base_url = get_site_base_url(request.host_url)
     return success_response({
         "conversionId": conv.id,
-        "subscriptionUrl": _subscription_url_full(conv, host),
-        "subscriptionUrlMasked": _subscription_url_masked(conv, host),
+        "subscriptionUrl": _subscription_url_full(conv, base_url),
+        "subscriptionUrlMasked": _subscription_url_masked(conv, base_url),
         "nodeCount": conv.node_count,
         "sampleNodeNames": json.loads(conv.last_node_names)[:5] if conv.last_node_names else [],
         "tokenExpiresAt": conv.token_expires_at.isoformat() if conv.token_expires_at else None,
+        "outputFormat": conv.output_format,
     }, status_code=201)
 
 
@@ -124,7 +133,7 @@ def get_conversion(conv_id):
     conv = _get_or_404(conv_id, user.id)
     if conv is None:
         return error_response(ErrorCode.NOT_FOUND, "error.notFound", status_code=404)
-    return success_response(_conv_to_dict(conv, request.host))
+    return success_response(_conv_to_dict(conv, get_site_base_url(request.host_url)))
 
 
 @bp.put("/api/conversions/<string:conv_id>")
@@ -148,7 +157,7 @@ def update_conversion_view(conv_id):
         refresh_now = raw.get("refreshNow", False)
         refreshed = False
         if refresh_now:
-            refresh_conversion(conv)
+            get_or_generate_config(conv, action="refresh", force=True)
             refreshed = True
     except ConversionError as exc:
         return error_response(exc.code, f"errors.{exc.code.lower()}", status_code=400)
@@ -175,7 +184,7 @@ def manual_refresh(conv_id):
     if conv is None:
         return error_response(ErrorCode.NOT_FOUND, "error.notFound", status_code=404)
     try:
-        conv = refresh_conversion(conv, action="manual_refresh")
+        get_or_generate_config(conv, action="manual_refresh", force=True)
     except ConversionError as exc:
         return error_response(exc.code, f"errors.{exc.code.lower()}", status_code=400)
 
@@ -198,7 +207,18 @@ def preview_yaml(conv_id):
     conv = _get_or_404(conv_id, user.id)
     if conv is None:
         return error_response(ErrorCode.NOT_FOUND, "error.notFound", status_code=404)
-    return success_response({"yaml": conv.last_yaml or ""})
+    try:
+        content, output_format, _name = get_or_generate_config(
+            conv,
+            action="preview",
+        )
+    except ConversionError as exc:
+        return error_response(exc.code, f"errors.{exc.code.lower()}", status_code=400)
+
+    return success_response({
+        "content": content,
+        "outputFormat": output_format,
+    })
 
 
 @bp.get("/api/conversions/<string:conv_id>/download")
@@ -213,12 +233,24 @@ def download_yaml(conv_id):
     conv = _get_or_404(conv_id, user.id)
     if conv is None:
         return error_response(ErrorCode.NOT_FOUND, "error.notFound", status_code=404)
+    try:
+        content, output_format, _name = get_or_generate_config(
+            conv,
+            action="download",
+        )
+    except ConversionError as exc:
+        return error_response(exc.code, f"errors.{exc.code.lower()}", status_code=400)
 
-    filename = f"{conv.name.replace(' ', '_')}.yaml"
+    meta = output_format_meta(output_format)
     return Response(
-        conv.last_yaml or "",
-        mimetype="application/x-yaml",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        content,
+        mimetype=meta["mimetype"],
+        headers={
+            "Content-Disposition": attachment_content_disposition(
+                conv.name,
+                meta["extension"],
+            )
+        },
     )
 
 
@@ -229,10 +261,10 @@ def get_subscription_link(conv_id):
     conv = _get_or_404(conv_id, user.id)
     if conv is None:
         return error_response(ErrorCode.NOT_FOUND, "error.notFound", status_code=404)
-    host = request.host
+    base_url = get_site_base_url(request.host_url)
     return success_response({
-        "subscriptionUrl": _subscription_url_full(conv, host),
-        "subscriptionUrlMasked": _subscription_url_masked(conv, host),
+        "subscriptionUrl": _subscription_url_full(conv, base_url),
+        "subscriptionUrlMasked": _subscription_url_masked(conv, base_url),
     })
 
 
@@ -247,10 +279,10 @@ def rotate_token_view(conv_id):
     raw = request.get_json(silent=True) or {}
     token_days = raw.get("tokenDays")
     rotate_token(conv, token_days=token_days)
-    host = request.host
+    base_url = get_site_base_url(request.host_url)
     return success_response({
-        "subscriptionUrl": _subscription_url_full(conv, host),
-        "subscriptionUrlMasked": _subscription_url_masked(conv, host),
+        "subscriptionUrl": _subscription_url_full(conv, base_url),
+        "subscriptionUrlMasked": _subscription_url_masked(conv, base_url),
         "tokenExpiresAt": conv.token_expires_at.isoformat() if conv.token_expires_at else None,
         "tokenRotatedAt": conv.token_rotated_at.isoformat() if conv.token_rotated_at else None,
     })

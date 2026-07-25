@@ -27,6 +27,7 @@ export interface SourceSubscription {
   urlDisplay: string | null
   userAgent: string | null
   enabled: boolean
+  nodeCacheTtlSeconds: number
   lastFetchAt: string | null
   lastErrorCode: string | null
   lastErrorKey: string | null
@@ -35,8 +36,8 @@ export interface SourceSubscription {
   updatedAt?: string
 }
 
-export interface TestFetchResult {
-  format: string
+export interface RefreshSourceResult {
+  types: string[]
   nodeCount: number
   sampleNodeNames: string[]
 }
@@ -49,6 +50,7 @@ export interface ConversionSourceRef {
 }
 
 export type TokenStatus = 'active' | 'expired' | 'soon'
+export type OutputFormat = 'clash' | 'clash_meta' | 'sing_box'
 
 export interface Conversion {
   id: string
@@ -58,6 +60,7 @@ export interface Conversion {
   ruleId: string | null
   ruleName: string | null
   autoRenameNodes: boolean
+  outputFormat: OutputFormat
   nodeCount: number | null
   tokenStatus?: TokenStatus
   tokenDisplay: string
@@ -81,6 +84,7 @@ export interface CreateConversionResult {
   nodeCount: number
   sampleNodeNames: string[]
   tokenExpiresAt: string | null
+  outputFormat: OutputFormat
 }
 
 export interface SubscriptionLink {
@@ -143,7 +147,8 @@ export interface UserSettings {
 export interface SystemSettings {
   siteName: string
   siteSubtitle: string
-  cacheTtlMinutes: number
+  siteUrl: string
+  outputCacheTtlSeconds: number
   requestTimeoutSeconds: number
   maxSubscriptionSizeMb: number
   maxNodeCount: number
@@ -163,4 +168,5 @@ export interface AdminConversion extends Conversion {
 export interface ContentWithMeta {
   content: string
   updatedAt?: string
+  outputFormat?: OutputFormat
 }
