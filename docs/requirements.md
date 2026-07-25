@@ -158,10 +158,10 @@ UniSub 是一个个人部署的 Web 订阅转换工具，用于统一管理多�
 
 初始化由管理员在部署服务器时通过命令行完成，不在前端页面进行：
 
-- 管理员在后端目录执行 `flask --app run init-admin`。
+- 管理员在后端目录执行 `uv run flask --app run init-admin`。
 - 命令交互式提示输入管理员用户名（3–32 字符，仅字母数字下划线）与密码（≥ 8 字符，需确认）。
 - 也可通过 `--username` / `--password` 选项非交互式传入，便于在容器或自动化脚本中部署。
-- 可用 `flask --app run setup-status` 查看当前初始化状态。
+- 可用 `uv run flask --app run setup-status` 查看当前初始化状态。
 
 如果数据库中已经存在可用的管理员账户，命令报错退出，不再重复创建。前端首次加载时调用 `GET /api/setup/status`，未初始化时跳转登录页并提示需由管理员通过命令行完成初始化。
 
@@ -922,7 +922,7 @@ GET /api/auth/me
 GET /api/setup/status
 ```
 
-仅保留只读的初始化状态查询接口；系统初始化由管理员通过命令行 `flask --app run init-admin` 完成，不提供初始化提交接口。
+仅保留只读的初始化状态查询接口；系统初始化由管理员通过命令行 `uv run flask --app run init-admin` 完成，不提供初始化提交接口。
 
 ### 17.4 原始机场订阅接口
 

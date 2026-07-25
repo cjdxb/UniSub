@@ -75,17 +75,17 @@ GET /sub/{token}        无需登录，仅校验 token
 首次访问任意页面时，前端请求 `GET /api/setup/status`：
 
 - `initialized: true` → 继续正常路由。
-- `initialized: false` → 重定向至 /login，并在登录页显示提示横幅，说明需由管理员在服务器上运行 `flask init-admin` 命令完成初始化。此时登录会失败（无可用账户）。
+- `initialized: false` → 重定向至 /login，并在登录页显示提示横幅，说明需由管理员在服务器上运行 `uv run flask --app run init-admin` 命令完成初始化。此时登录会失败（无可用账户）。
 
 ### 2.2 初始化方式（命令行）
 
 管理员在后端目录执行：
 
 ```
-flask --app run init-admin
+uv run flask --app run init-admin
 ```
 
-命令交互式提示输入管理员用户名（3–32 字符，仅字母数字下划线）与密码（≥ 8 字符，需确认）；也可通过 `--username` / `--password` 选项非交互式传入，便于自动化部署。可用 `flask --app run setup-status` 查看初始化状态。若系统已初始化，命令会报错并退出，不重复创建管理员。
+命令交互式提示输入管理员用户名（3–32 字符，仅字母数字下划线）与密码（≥ 8 字符，需确认）；也可通过 `--username` / `--password` 选项非交互式传入，便于自动化部署。可用 `uv run flask --app run setup-status` 查看初始化状态。若系统已初始化，命令会报错并退出，不重复创建管理员。
 
 ---
 
@@ -607,7 +607,7 @@ Content-Disposition: attachment; filename="Home_Network.yaml"; filename*=UTF-8''
 
 ```
 部署阶段（管理员，命令行）
-    └── flask --app run init-admin → 创建管理员账户与默认配置
+    └── uv run flask --app run init-admin → 创建管理员账户与默认配置
 
 访问系统
     └── /api/setup/status → initialized: true

@@ -34,7 +34,7 @@ export const authApi = {
 }
 
 /* ---------- setup ---------- */
-// Initialization is performed by the administrator via the `flask init-admin`
+// Initialization is performed via `uv run flask --app run init-admin`
 // CLI command at deploy time; the frontend only reads the status.
 export const setupApi = {
   status: () => api.get<{ initialized: boolean }>('/api/setup/status'),

@@ -31,6 +31,7 @@ UniSub 是一个个人部署的 Web 订阅转换工具，用于统一管理多�
 
 | 组件 | 版本 |
 | --- | --- |
+| uv | 最新稳定版 |
 | Python | 3.11+（开发使用 3.12） |
 | Node.js | 18+ |
 | 数据库 | SQLite（默认）或 MySQL 5.7+/8.0 |
@@ -39,15 +40,22 @@ UniSub 是一个个人部署的 Web 订阅转换工具，用于统一管理多�
 ### 后端
 
 ```bash
-cd backend
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+uv sync
 
+cd backend
 cp .env.example .env   # 按需修改，务必设置 SECRET_KEY 和 SUBSCRIPTION_ENCRYPTION_KEY
 
-flask --app run init-admin   # 交互式创建管理员账户
-python run.py                # 监听 0.0.0.0:5001
+uv run flask --app run init-admin   # 交互式创建管理员账户
+uv run python run.py                # 监听 0.0.0.0:5001
+```
+
+`uv sync` 会根据根目录的 `pyproject.toml` 和 `uv.lock` 创建 `.venv` 并安装运行、开发依赖，无需手动激活虚拟环境。常用命令：
+
+```bash
+uv run pytest                         # 运行后端测试
+uv add <package>                      # 添加运行依赖
+uv add --dev <package>                # 添加开发依赖
+uv lock --upgrade-package <package>   # 升级并重新锁定指定依赖
 ```
 
 ### 前端
@@ -64,6 +72,8 @@ npm run build     # 生产构建，产物在 frontend/dist/
 ## 项目结构
 
 ```text
+pyproject.toml / uv.lock / .python-version
+            Python 依赖声明、精确锁定版本与开发解释器版本
 backend/    Flask 后端：API、订阅解析、YAML/JSON 生成、安全拉取等
 frontend/   Vue 3 前端：管理界面
 docs/       需求、技术方案、接口、数据库、交互与部署文档

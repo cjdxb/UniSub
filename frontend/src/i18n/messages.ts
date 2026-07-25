@@ -52,8 +52,8 @@ export const DICT: Record<string, string> = {
   '请输入用户名和密码': 'Please enter username and password',
   '用户名': 'Username',
   '密码': 'Password',
-  '系统尚未初始化，请管理员在服务器上运行 `flask init-admin` 命令完成初始化。':
-    'The system is not initialized yet. Ask the administrator to run `flask init-admin` on the server to complete setup.',
+  '系统尚未初始化，请管理员在服务器上运行 `uv run flask --app run init-admin` 命令完成初始化。':
+    'The system is not initialized yet. Ask the administrator to run `uv run flask --app run init-admin` on the server to complete setup.',
 
   /* sources */
   '管理你保存的机场订阅，作为输出订阅的节点来源。': 'Manage your saved provider subscriptions — the node sources for output subscriptions.',

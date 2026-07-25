@@ -48,7 +48,7 @@ async function submit() {
         {{ t('登录后即可管理订阅与转换配置。') }}
       </p>
       <div v-if="app.initialized === false" :style="{ marginBottom: '16px' }">
-        <Banner tone="warning">{{ t('系统尚未初始化，请管理员在服务器上运行 `flask init-admin` 命令完成初始化。') }}</Banner>
+        <Banner tone="warning">{{ t('系统尚未初始化，请管理员在服务器上运行 `uv run flask --app run init-admin` 命令完成初始化。') }}</Banner>
       </div>
       <div v-if="err" :style="{ marginBottom: '16px' }"><Banner tone="danger">{{ err }}</Banner></div>
       <div class="stack gap-16">

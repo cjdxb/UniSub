@@ -94,7 +94,7 @@ flowchart LR
 | 后台刷新机制 | 客户端请求时刷新 | 第一版不引入后台定时刷新任务 |
 | 前端组件库 | 不指定 | 可按实现需要选择或自研轻量组件，技术方案不绑定具体 UI 库 |
 | token 明文复制策略 | 允许详情页后续再次复制完整订阅链接 | token 明文保存在数据库中，无需加密；页面文本和日志仍需脱敏 |
-| 初始化方式 | 命令行初始化（`flask init-admin`） | 部署时由管理员执行，不提供页面初始化；已初始化后不再重复创建管理员 |
+| 初始化方式 | 命令行初始化（`uv run flask --app run init-admin`） | 部署时由管理员执行，不提供页面初始化；已初始化后不再重复创建管理员 |
 | YAML 编辑器 | 轻量文本编辑器 | 支持校验、预览和错误提示即可 |
 
 ## 4. 后端分层设计
@@ -161,7 +161,7 @@ backend/
 
 初始化由管理员在部署服务器时通过命令行完成，前端不提供初始化页面。
 
-1. 管理员在后端目录执行 `flask --app run init-admin`（注册于 `app/cli.py`，由 `create_app` 通过 `register_cli(app)` 挂载）。
+1. 管理员在后端目录执行 `uv run flask --app run init-admin`（注册于 `app/cli.py`，由 `create_app` 通过 `register_cli(app)` 挂载）。
 2. 命令交互式提示输入管理员用户名（3–32 字符，仅字母数字下划线）与密码（≥ 8 字符，需确认）；也可用 `--username` / `--password` 选项非交互式传入。
 3. 命令调用 `setup_service.is_initialized()` 检查是否已有可用管理员；若已初始化则报错退出。
 4. 调用 `setup_service.initialize_system()` 写入：
@@ -169,7 +169,7 @@ backend/
    - 系统默认规则。
    - 系统输出模板。
    - 系统默认设置。
-5. 另提供 `flask --app run setup-status` 查询初始化状态。
+5. 另提供 `uv run flask --app run setup-status` 查询初始化状态。
 
 前端首次加载时调用 `GET /api/setup/status`；`initialized: false` 时跳转登录页并提示需由管理员通过命令行初始化，不渲染任何初始化表单。系统不再提供 `POST /api/setup/init` 接口。若数据库中已存在可用管理员账户，初始化命令不得重复创建管理员。
 
@@ -812,7 +812,7 @@ SUBSCRIPTION_ENCRYPTION_KEY=
 2. 第一版采用客户端请求时刷新，不做后台定时刷新。
 3. 前端组件库不指定。
 4. 详情页允许后续再次复制完整订阅链接，token 明文保存，无需加密。
-5. 初始化通过命令行完成（`flask --app run init-admin`），不提供页面初始化。
+5. 初始化通过命令行完成（`uv run flask --app run init-admin`），不提供页面初始化。
 6. 规则和模板编辑器使用轻量文本编辑器。
 
 后续新增待确认项时，在本节继续追加。

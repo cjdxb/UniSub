@@ -47,8 +47,8 @@ router.beforeEach(async (to) => {
   }
 
   // Not initialized → the system must be initialized by the administrator via
-  // the `flask init-admin` CLI command. Keep the user on the login page, which
-  // shows a notice explaining this; no in-app setup flow exists.
+  // the `uv run flask --app run init-admin` CLI command. Keep the user on the
+  // login page, which shows a notice explaining this; no in-app setup flow exists.
   if (app.initialized === false) {
     return to.name === 'login' ? true : { name: 'login' }
   }

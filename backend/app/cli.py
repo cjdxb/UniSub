@@ -59,4 +59,7 @@ def register_cli(app):
         if is_initialized():
             click.echo("系统已初始化。")
         else:
-            click.echo("系统尚未初始化，请运行 `flask --app run init-admin` 完成初始化。")
+            click.echo(
+                "系统尚未初始化，请运行 "
+                "`uv run flask --app run init-admin` 完成初始化。"
+            )

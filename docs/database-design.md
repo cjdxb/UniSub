@@ -408,7 +408,7 @@ erDiagram
 
 ## 7. 初始化数据
 
-系统初始化由管理员在部署时通过命令行 `flask --app run init-admin` 完成，写入：
+系统初始化由管理员在部署时通过命令行 `uv run flask --app run init-admin` 完成，写入：
 
 1. 管理员用户。
 2. 系统默认订阅规则。
@@ -435,12 +435,12 @@ erDiagram
 
 ## 9. 建表与 schema 升级方式
 
-当前版本未使用 Alembic 做正式的数据库迁移（`backend/migrations/` 下只有 `env.py` 脚手架，没有 `versions/` 目录和迁移版本文件；`requirements.txt` 中声明了 `alembic` 依赖，但项目尚未实际驱动它）。
+当前版本未使用 Alembic 做正式的数据库迁移（`backend/migrations/` 下只有 `env.py` 脚手架，没有 `versions/` 目录和迁移版本文件；`pyproject.toml` 中声明了 `alembic` 依赖，但项目尚未实际驱动它）。
 
 实际机制：
 
 1. 应用启动时，`extensions.init_db()` 调用 `Base.metadata.create_all()`，按 SQLAlchemy 模型一次性创建全部缺失的表，无需手动指定建表顺序（外键关系由 SQLAlchemy 自动处理）。
 2. 随后调用内部函数 `_apply_schema_updates()`，通过 `inspector.get_columns()` 检测个别历史新增字段（如 `conversions.output_format`、`source_subscriptions.node_cache_ttl_seconds`）是否已存在，缺失则执行幂等的 `ALTER TABLE ... ADD COLUMN`，用于兼容从旧版本升级、尚未包含该字段的既有数据库。
-3. 执行 `flask --app run init-admin` 写入初始化数据：管理员用户、系统默认订阅规则、系统输出模板（Clash / Clash Meta / Sing-Box 三份）、系统配置默认值。
+3. 执行 `uv run flask --app run init-admin` 写入初始化数据：管理员用户、系统默认订阅规则、系统输出模板（Clash / Clash Meta / Sing-Box 三份）、系统配置默认值。
 
 后续若引入正式的 Alembic 迁移流程，需要先补齐 `alembic.ini` 与 `versions/` 目录，并将 `_apply_schema_updates()` 中的手工补丁迁移为标准迁移脚本。
