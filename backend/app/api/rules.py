@@ -72,6 +72,37 @@ def create_rule_view():
     return success_response(rule.to_dict(), status_code=201)
 
 
+@bp.get("/api/rules/default")
+@login_required
+def get_default_rule():
+    rule = (
+        db_session.query(SubscriptionRule)
+        .filter_by(
+            is_system=True,
+            is_default=True,
+            enabled=True,
+        )
+        .first()
+    )
+    if rule is None:
+        return error_response(
+            ErrorCode.CONFIG_VALIDATION_FAILED,
+            "errors.configValidationFailed",
+            details={"detail": "System default rule is not configured in the database"},
+            status_code=500,
+        )
+    try:
+        validate_rule_content(rule.content)
+    except RuleValidationError as exc:
+        return error_response(
+            exc.code,
+            "errors.configValidationFailed",
+            details={"detail": str(exc)},
+            status_code=500,
+        )
+    return success_response(rule.to_dict())
+
+
 @bp.get("/api/rules/<string:rule_id>")
 @login_required
 def get_rule(rule_id):
@@ -213,11 +244,25 @@ def copy_default_rule():
 
     system_rule = (
         db_session.query(SubscriptionRule)
-        .filter_by(is_system=True, enabled=True)
+        .filter_by(is_system=True, is_default=True, enabled=True)
         .first()
     )
     if system_rule is None:
-        return error_response(ErrorCode.NOT_FOUND, "error.notFound", status_code=404)
+        return error_response(
+            ErrorCode.CONFIG_VALIDATION_FAILED,
+            "errors.configValidationFailed",
+            details={"detail": "System default rule is not configured in the database"},
+            status_code=500,
+        )
+    try:
+        validate_rule_content(system_rule.content)
+    except RuleValidationError as exc:
+        return error_response(
+            exc.code,
+            "errors.configValidationFailed",
+            details={"detail": str(exc)},
+            status_code=500,
+        )
 
     new_rule = SubscriptionRule(
         user_id=user.id,

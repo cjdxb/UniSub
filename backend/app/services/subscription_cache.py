@@ -36,8 +36,12 @@ def _prefix() -> str:
     return os.environ.get("REDIS_KEY_PREFIX", "unisub").strip() or "unisub"
 
 
-def _output_key(conversion_id: str) -> str:
-    return f"{_prefix()}:output-subscription:v1:{conversion_id}"
+def _output_key(
+    conversion_id: str,
+    definition_hash: str | None = None,
+) -> str:
+    base_key = f"{_prefix()}:output-subscription:v2:{conversion_id}"
+    return f"{base_key}:{definition_hash}" if definition_hash else base_key
 
 
 def _source_nodes_key(source_id: str) -> str:
@@ -122,32 +126,42 @@ def _report_available():
     _unavailable_reported = False
 
 
-def get_cached_output_subscription(conversion_id: str) -> str | None:
+def get_cached_output_subscription(
+    conversion_id: str,
+    definition_hash: str | None = None,
+) -> str | None:
     """Return cached config text, or None on a miss/unavailable Redis."""
-    return _get(_output_key(conversion_id))
+    return _get(_output_key(conversion_id, definition_hash))
 
 
 def set_cached_output_subscription(
     conversion_id: str,
     content: str,
     ttl_seconds: int,
+    definition_hash: str | None = None,
 ) -> bool:
     """Store config text with an expiry. Redis errors do not fail the request."""
     ttl_seconds = int(ttl_seconds)
     if ttl_seconds <= 0:
         invalidate_cached_output_subscription(conversion_id)
         return False
-    return _set(_output_key(conversion_id), content, ttl_seconds)
+    return _set(
+        _output_key(conversion_id, definition_hash),
+        content,
+        ttl_seconds,
+    )
 
 
 def invalidate_cached_output_subscription(conversion_id: str) -> bool:
     """Delete one generated config cache entry."""
-    return _delete(_output_key(conversion_id))
+    return _delete_pattern(f"{_output_key(conversion_id)}*")
 
 
 def invalidate_all_cached_output_subscriptions() -> bool:
     """Delete all generated subscription configs in this UniSub namespace."""
-    return _delete_pattern(f"{_prefix()}:output-subscription:v1:*")
+    deleted_v2 = _delete_pattern(f"{_prefix()}:output-subscription:v2:*")
+    deleted_v1 = _delete_pattern(f"{_prefix()}:output-subscription:v1:*")
+    return deleted_v2 and deleted_v1
 
 
 def get_cached_source_nodes(source_id: str) -> list[dict] | None:

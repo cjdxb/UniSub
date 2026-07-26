@@ -103,6 +103,7 @@ export const conversionsApi = {
 /* ---------- rules ---------- */
 export const rulesApi = {
   list: () => api.get<{ items: Rule[] }>('/api/rules'),
+  getDefault: () => api.get<Rule>('/api/rules/default'),
   get: (id: string) => api.get<Rule>(`/api/rules/${id}`),
   create: (name: string, content: string) => api.post<Rule>('/api/rules', { name, content }),
   update: (id: string, name: string, content: string) => api.put<Rule>(`/api/rules/${id}`, { name, content }),

@@ -1,10 +1,13 @@
 """System initialization and config access."""
+import json
 import logging
 
+import yaml
+
 from app.extensions import db_session
-from app.services.mihomo_defaults import (
-    DEFAULT_CLASH_META_TEMPLATE,
-    DEFAULT_SYSTEM_RULE_CONTENT,
+from app.services.seed_loader import (
+    load_default_rule_seed,
+    load_template_seeds,
 )
 
 logger = logging.getLogger(__name__)
@@ -24,69 +27,6 @@ DEFAULT_CONFIGS = {
     "max_token_days": 365,
     "default_locale": "zh-CN",
     "supported_locales": ["zh-CN"],
-}
-
-LEGACY_DEFAULT_SYSTEM_RULE_CONTENT = """\
-rules:
-  - DOMAIN-SUFFIX,google.com,节点选择
-  - DOMAIN-SUFFIX,youtube.com,节点选择
-  - DOMAIN-SUFFIX,openai.com,节点选择
-  - DOMAIN-SUFFIX,github.com,节点选择
-  - GEOIP,CN,DIRECT
-  - MATCH,节点选择
-"""
-
-DEFAULT_CLASH_TEMPLATE = """\
-mixed-port: 7890
-allow-lan: true
-mode: rule
-log-level: info
-dns:
-  enable: true
-  ipv6: false
-  nameserver:
-    - 119.29.29.29
-    - 8.8.8.8
-"""
-
-DEFAULT_SING_BOX_TEMPLATE = """\
-{
-  "log": {
-    "level": "info",
-    "timestamp": true
-  },
-  "dns": {
-    "servers": [
-      {
-        "tag": "local",
-        "type": "local"
-      }
-    ]
-  },
-  "inbounds": [
-    {
-      "type": "mixed",
-      "tag": "mixed-in",
-      "listen": "0.0.0.0",
-      "listen_port": 7890
-    }
-  ],
-  "route": {
-    "auto_detect_interface": true,
-    "default_domain_resolver": "local",
-    "rules": [
-      {
-        "action": "sniff"
-      }
-    ]
-  }
-}
-"""
-
-DEFAULT_SYSTEM_TEMPLATES = {
-    "clash": DEFAULT_CLASH_TEMPLATE,
-    "clash_meta": DEFAULT_CLASH_META_TEMPLATE,
-    "sing_box": DEFAULT_SING_BOX_TEMPLATE,
 }
 
 SYSTEM_TEMPLATE_CONFIG_KEYS = {
@@ -122,6 +62,8 @@ def initialize_system(admin_username: str, admin_password: str) -> dict:
     from app.models.system_config import SystemConfig
     from app.services.auth_service import hash_password
 
+    rule_seed, template_seeds = _load_and_validate_seed_data()
+
     existing_admin = db_session.query(User).filter_by(role="admin", status="active").first()
     if existing_admin is not None:
         raise ValueError("System is already initialized")
@@ -145,7 +87,8 @@ def initialize_system(admin_username: str, admin_password: str) -> dict:
         else:
             cfg.value = value
 
-    # Create default system rule if it is missing.
+    # Initialization seeds are copied into the database. Runtime generation
+    # never reads these files and never falls back to their content.
     system_rule = db_session.query(SubscriptionRule).filter_by(
         user_id=None,
         is_default=True,
@@ -155,7 +98,7 @@ def initialize_system(admin_username: str, admin_password: str) -> dict:
         system_rule = SubscriptionRule(
             user_id=None,
             name="系统默认规则",
-            content=DEFAULT_SYSTEM_RULE_CONTENT,
+            content=rule_seed,
             is_default=True,
             is_system=True,
             enabled=True,
@@ -163,11 +106,11 @@ def initialize_system(admin_username: str, admin_password: str) -> dict:
         db_session.add(system_rule)
     else:
         system_rule.name = "系统默认规则"
-        system_rule.content = DEFAULT_SYSTEM_RULE_CONTENT
+        system_rule.content = rule_seed
         system_rule.enabled = True
 
     # Create one independent base template for every output platform.
-    for output_format, template_value in DEFAULT_SYSTEM_TEMPLATES.items():
+    for output_format, template_value in template_seeds.items():
         template_key = SYSTEM_TEMPLATE_CONFIG_KEYS[output_format]
         template_cfg = db_session.get(SystemConfig, template_key)
         if template_cfg is None:
@@ -181,42 +124,66 @@ def initialize_system(admin_username: str, admin_password: str) -> dict:
     return admin.to_dict()
 
 
-def upgrade_system_defaults() -> bool:
-    """Upgrade untouched legacy system defaults without overwriting admin edits."""
+def install_missing_seed_data() -> bool:
+    """Explicitly backfill missing DB seed rows for an existing deployment."""
     from app.models.subscription_rule import SubscriptionRule
     from app.models.system_config import SystemConfig
 
+    rule_seed, template_seeds = _load_and_validate_seed_data()
     changed = False
     system_rule = db_session.query(SubscriptionRule).filter_by(
         user_id=None,
         is_default=True,
         is_system=True,
     ).first()
-    if (
-        system_rule is not None
-        and system_rule.content.strip() == LEGACY_DEFAULT_SYSTEM_RULE_CONTENT.strip()
-    ):
-        system_rule.name = "系统默认规则"
-        system_rule.content = DEFAULT_SYSTEM_RULE_CONTENT
-        system_rule.enabled = True
+    if system_rule is None:
+        db_session.add(SubscriptionRule(
+            user_id=None,
+            name="系统默认规则",
+            content=rule_seed,
+            is_default=True,
+            is_system=True,
+            enabled=True,
+        ))
         changed = True
 
-    meta_template = db_session.get(
-        SystemConfig,
-        SYSTEM_TEMPLATE_CONFIG_KEYS["clash_meta"],
-    )
-    if (
-        meta_template is not None
-        and isinstance(meta_template.value, str)
-        and meta_template.value.strip() == DEFAULT_CLASH_TEMPLATE.strip()
-    ):
-        meta_template.value = DEFAULT_CLASH_META_TEMPLATE
-        changed = True
+    for output_format, template_value in template_seeds.items():
+        template_key = SYSTEM_TEMPLATE_CONFIG_KEYS[output_format]
+        if db_session.get(SystemConfig, template_key) is None:
+            db_session.add(SystemConfig(
+                key=template_key,
+                value=template_value,
+            ))
+            changed = True
 
     if changed:
         db_session.commit()
-        logger.info("Upgraded untouched legacy system defaults for Clash Meta / Mihomo")
+        from app.services.subscription_cache import (
+            invalidate_all_cached_output_subscriptions,
+        )
+
+        invalidate_all_cached_output_subscriptions()
+        logger.info("Installed missing system seed records")
     return changed
+
+
+def _load_and_validate_seed_data() -> tuple[str, dict[str, str]]:
+    from app.services.rule_service import validate_rule_content
+
+    rule_seed = load_default_rule_seed()
+    validate_rule_content(rule_seed)
+
+    template_seeds = load_template_seeds()
+    for output_format, content in template_seeds.items():
+        if output_format == "sing_box":
+            parsed = json.loads(content)
+        else:
+            parsed = yaml.safe_load(content)
+        if not isinstance(parsed, dict):
+            raise ValueError(
+                f"Seed template for '{output_format}' must be an object"
+            )
+    return rule_seed, template_seeds
 
 
 def get_config_value(key: str, default=None):

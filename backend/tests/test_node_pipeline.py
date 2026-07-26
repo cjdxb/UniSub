@@ -1,34 +1,10 @@
 """Tests for node processing pipeline."""
 import pytest
-from app.services.node_pipeline import run_pipeline, resolve_name_conflicts, classify_node_region
+from app.services.node_pipeline import run_pipeline, resolve_name_conflicts
 
 
 def _make_node(name, server="1.2.3.4", ntype="ss"):
     return {"name": name, "type": ntype, "server": server, "port": 443, "raw": {"name": name}}
-
-
-# ── Region classification ────────────────────────────────────────────────────
-
-def test_classify_hong_kong():
-    assert "香港节点" in classify_node_region("HK 01")
-    assert "香港节点" in classify_node_region("香港 节点")
-
-
-def test_classify_japan():
-    assert "日本节点" in classify_node_region("JP Tokyo")
-    assert "日本节点" in classify_node_region("日本 01")
-
-
-def test_classify_us():
-    assert "美国节点" in classify_node_region("US Los Angeles")
-
-
-def test_classify_singapore():
-    assert "新加坡节点" in classify_node_region("SG Singapore")
-
-
-def test_classify_taiwan():
-    assert "台湾节点" in classify_node_region("TW 01")
 
 
 # ── Filter ───────────────────────────────────────────────────────────────────

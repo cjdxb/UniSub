@@ -1,0 +1,10 @@
+mixed-port: 7890
+allow-lan: true
+mode: rule
+log-level: info
+dns:
+  enable: true
+  ipv6: false
+  nameserver:
+    - 119.29.29.29
+    - 8.8.8.8

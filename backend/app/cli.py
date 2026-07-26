@@ -63,3 +63,16 @@ def register_cli(app):
                 "系统尚未初始化，请运行 "
                 "`uv run flask --app run init-admin` 完成初始化。"
             )
+
+    @app.cli.command(
+        "install-missing-seeds",
+        help="为旧部署补装数据库中缺失的系统规则和输出模板。",
+    )
+    def install_missing_seeds():
+        """Explicitly install missing seed records without overwriting DB data."""
+        from app.services.setup_service import install_missing_seed_data
+
+        if install_missing_seed_data():
+            click.echo("已补装缺失的系统种子数据。")
+        else:
+            click.echo("数据库中的系统规则和输出模板均已存在，未做修改。")

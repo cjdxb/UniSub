@@ -6,15 +6,6 @@ import unicodedata
 
 logger = logging.getLogger(__name__)
 
-# ── Region keyword patterns for proxy group auto-classification ───────────────
-REGION_PATTERNS = {
-    "香港节点": re.compile(r"HK|Hong Kong|香港|港", re.IGNORECASE),
-    "日本节点": re.compile(r"JP|Japan|Tokyo|Osaka|日本|日[^期]", re.IGNORECASE),
-    "美国节点": re.compile(r"US|United States|America|Los Angeles|美国|美[^食]", re.IGNORECASE),
-    "新加坡节点": re.compile(r"SG|Singapore|新加坡|狮城", re.IGNORECASE),
-    "台湾节点": re.compile(r"TW|Taiwan|台湾|台[^风]", re.IGNORECASE),
-}
-
 # Multiplier pattern: e.g. x1.5, ×2, 1.5x
 _MULTIPLIER_RE = re.compile(r"[x×Xx]\s*[\d.]+|[\d.]+\s*[x×Xx]", re.IGNORECASE)
 # Emoji pattern (any character with Emoji property)
@@ -95,15 +86,6 @@ def resolve_name_conflicts(all_nodes: list) -> list:
             node["raw"]["name"] = new_name
             result.append(node)
     return result
-
-
-def classify_node_region(name: str) -> list:
-    """Return a list of region proxy-group names this node belongs to."""
-    groups = []
-    for group, pattern in REGION_PATTERNS.items():
-        if pattern.search(name):
-            groups.append(group)
-    return groups
 
 
 # ── Private helpers ───────────────────────────────────────────────────────────

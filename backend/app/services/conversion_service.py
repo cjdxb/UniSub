@@ -1,4 +1,5 @@
 """Conversion CRUD, refresh, and token-pull logic."""
+import hashlib
 import json
 import logging
 from datetime import datetime, timezone, timedelta
@@ -14,6 +15,8 @@ from app.services.safe_fetcher import FetchError
 from app.services.token_service import generate_token, hash_token, display_token
 from app.parsers.detector import DetectionError
 from app.services.node_pipeline import run_pipeline, resolve_name_conflicts
+from app.services.rule_service import RuleValidationError, validate_rule_content
+from app.services.template_service import TemplateValidationError, get_template
 from app.services.yaml_generator import compatible_nodes, generate_config
 from app.services.output_formats import DEFAULT_OUTPUT_FORMAT, validate_output_format
 from app.services.setup_service import get_config_value
@@ -148,7 +151,11 @@ def update_token_expiration(conv: Conversion, token_days: int = None):
 
 # ── Refresh / build ───────────────────────────────────────────────────────────
 
-def refresh_conversion(conv: Conversion, action: str = "refresh") -> Conversion:
+def refresh_conversion(
+    conv: Conversion,
+    action: str = "refresh",
+    generation_definitions: tuple[str, str, str] | None = None,
+) -> Conversion:
     """
     Resolve source nodes from their independent caches, then generate config.
     Updates conversion record and writes a ConversionLog entry.
@@ -240,16 +247,23 @@ def refresh_conversion(conv: Conversion, action: str = "refresh") -> Conversion:
         logger.warning("Node count %d exceeds limit %d; truncating", len(all_nodes), max_nodes)
         all_nodes = all_nodes[:max_nodes]
 
-    # Get rule content
-    rule_content = None
-    if conv.rule_id:
-        rule = db_session.get(SubscriptionRule, conv.rule_id)
-        if rule and rule.enabled:
-            rule_content = rule.content
-    if not rule_content:
-        # Fall back to system default rule
-        from app.services.setup_service import DEFAULT_SYSTEM_RULE_CONTENT
-        rule_content = DEFAULT_SYSTEM_RULE_CONTENT
+    try:
+        if generation_definitions is None:
+            rule_content, template_content, definition_hash = (
+                _resolve_generation_definitions(conv)
+            )
+        else:
+            rule_content, template_content, definition_hash = generation_definitions
+    except ConversionError as exc:
+        _write_error(
+            conv,
+            user_settings,
+            action,
+            exc.code,
+            str(exc),
+        )
+        db_session.commit()
+        raise
 
     output_format = conv.output_format or DEFAULT_OUTPUT_FORMAT
     output_nodes = compatible_nodes(all_nodes, output_format)
@@ -270,6 +284,7 @@ def refresh_conversion(conv: Conversion, action: str = "refresh") -> Conversion:
             output_nodes,
             rule_content,
             output_format=output_format,
+            template_override=template_content,
         )
     except Exception as exc:
         logger.exception("YAML generation failed for conv=%s", conv.id)
@@ -279,6 +294,7 @@ def refresh_conversion(conv: Conversion, action: str = "refresh") -> Conversion:
 
     # Persist result
     conv.last_yaml = config_str
+    conv.last_definition_hash = definition_hash
     conv.node_count = len(output_nodes)
     conv.last_node_names = json.dumps(
         [n["name"] for n in output_nodes], ensure_ascii=False
@@ -298,11 +314,13 @@ def get_or_generate_config(
     force: bool = False,
 ) -> tuple[str, str, str]:
     """Return Redis-cached config or generate and cache a new one."""
+    generation_definitions = _resolve_generation_definitions(conv)
+    definition_hash = generation_definitions[2]
     cache_ttl_seconds = int(
         get_config_value("output_cache_ttl_seconds", 86400)
     )
     if not force and cache_ttl_seconds > 0:
-        cached = get_cached_output_subscription(conv.id)
+        cached = get_cached_output_subscription(conv.id, definition_hash)
         if cached is not None:
             logger.debug("Serving Redis-cached config for conv=%s", conv.id)
             _write_log(
@@ -318,10 +336,68 @@ def get_or_generate_config(
                 conv.name,
             )
 
-    refresh_conversion(conv, action=action)
+    refresh_conversion(
+        conv,
+        action=action,
+        generation_definitions=generation_definitions,
+    )
     if cache_ttl_seconds > 0:
-        set_cached_output_subscription(conv.id, conv.last_yaml, cache_ttl_seconds)
+        set_cached_output_subscription(
+            conv.id,
+            conv.last_yaml,
+            cache_ttl_seconds,
+            definition_hash,
+        )
     return conv.last_yaml, conv.output_format or DEFAULT_OUTPUT_FORMAT, conv.name
+
+
+def _resolve_rule_content(conv: Conversion) -> str:
+    """Resolve and validate the database rule used by one conversion."""
+    if conv.rule_id:
+        rule = db_session.get(SubscriptionRule, conv.rule_id)
+    else:
+        rule = (
+            db_session.query(SubscriptionRule)
+            .filter_by(
+                is_system=True,
+                is_default=True,
+                enabled=True,
+            )
+            .first()
+        )
+    if rule is None or not rule.enabled:
+        raise ConversionError(
+            ErrorCode.CONFIG_VALIDATION_FAILED,
+            "No enabled subscription rule is configured in the database",
+        )
+    try:
+        validate_rule_content(rule.content)
+    except RuleValidationError as exc:
+        raise ConversionError(
+            ErrorCode.CONFIG_VALIDATION_FAILED,
+            f"Stored subscription rule is invalid: {exc}",
+        ) from exc
+    return rule.content
+
+
+def _resolve_generation_definitions(
+    conv: Conversion,
+) -> tuple[str, str, str]:
+    """Load valid DB rule/template and derive their cache dependency hash."""
+    output_format = conv.output_format or DEFAULT_OUTPUT_FORMAT
+    rule_content = _resolve_rule_content(conv)
+    try:
+        template_content = get_template(output_format)
+    except TemplateValidationError as exc:
+        raise ConversionError(
+            ErrorCode.CONFIG_VALIDATION_FAILED,
+            f"Stored output template is invalid: {exc}",
+        ) from exc
+    digest = hashlib.sha256()
+    for value in (output_format, rule_content, template_content):
+        digest.update(value.encode("utf-8"))
+        digest.update(b"\0")
+    return rule_content, template_content, digest.hexdigest()
 
 
 def get_config_for_token(token: str) -> tuple[str, str, str]:
@@ -343,8 +419,18 @@ def get_config_for_token(token: str) -> tuple[str, str, str]:
     try:
         return get_or_generate_config(conv, action="token_pull")
     except ConversionError as exc:
+        if exc.code in {
+            ErrorCode.CONFIG_VALIDATION_FAILED,
+            ErrorCode.YAML_GENERATE_FAILED,
+        }:
+            raise
         fallback = get_config_value("fallback_to_last_success", True)
-        if fallback and conv.last_yaml:
+        current_definition_hash = _resolve_generation_definitions(conv)[2]
+        if (
+            fallback
+            and conv.last_yaml
+            and conv.last_definition_hash == current_definition_hash
+        ):
             logger.warning(
                 "Refresh failed for conv=%s; serving stale YAML. error=%s", conv.id, exc
             )

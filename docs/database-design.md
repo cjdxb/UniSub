@@ -194,7 +194,7 @@ updated_at
 | id | string(32) | 是 | - | 主键 |
 | user_id | string(32) | 是 | - | 所属用户 |
 | name | string(128) | 是 | - | 输出订阅名称 |
-| rule_id | string(32) | 否 | null | 使用的规则，为空时使用系统默认规则 |
+| rule_id | string(32) | 否 | null | 使用的数据库规则，为空时查询数据库系统默认规则；查不到或无效则生成失败 |
 | auto_rename_nodes | boolean | 是 | false | 是否启用 `订阅名-节点名称` |
 | output_format | string(32) | 是 | `clash_meta` | `clash` / `clash_meta` / `sing_box` |
 | token_hash | string(64) | 是 | - | token hash，用于校验 |
@@ -203,6 +203,7 @@ updated_at
 | token_expires_at | datetime | 否 | null | token 过期时间，null 表示永不过期 |
 | node_count | integer | 否 | null | 最近成功生成节点数，创建时为 null，首次成功刷新后写入 |
 | last_yaml | mediumtext/text | 否 | null | 最近一次成功生成的 YAML 或 JSON（历史字段名） |
+| last_definition_hash | string(64) | 否 | null | 最近成功生成时“输出格式 + 规则内容 + 模板内容”的 SHA-256；只有与当前定义哈希一致时，`last_yaml` 才可用于源站故障回退 |
 | last_node_names | json/text | 否 | null | 最近节点名摘要 |
 | last_success_at | datetime | 否 | null | 最近成功刷新时间 |
 | last_refresh_at | datetime | 否 | null | 最近刷新尝试时间 |
@@ -334,7 +335,7 @@ updated_at
 | `default_token_days` | 默认 token 有效期 |
 | `max_token_days` | token 最大有效期 |
 
-说明：系统默认订阅规则不保存在 `system_configs` 表中，而是作为 `subscription_rules` 表的一条记录（`is_system=true`、`is_default=true`、`user_id=null`）。
+说明：系统默认订阅规则不保存在 `system_configs` 表中，而是作为 `subscription_rules` 表的一条记录（`is_system=true`、`is_default=true`、`user_id=null`）。这条规则和三条 `system_output_template_*` 记录分别是规则与模板的运行时唯一来源；缺失或内容无效时生成失败。
 
 ## 3.8 conversion_logs
 
@@ -418,6 +419,8 @@ erDiagram
 
 命令交互式提示管理员用户名与密码，也可用 `--username` / `--password` 选项非交互式传入。若数据库中已有可用的管理员账户，命令报错退出，不执行重复初始化。
 
+规则和模板的初始内容来自 `backend/app/seeds/`。种子只在初始化阶段校验并复制到上述数据库记录，运行时不读取。旧数据库可显式运行 `uv run flask --app run install-missing-seeds`，该命令只补齐缺失的系统规则/模板记录，不覆盖现有记录；应用启动不会自动修复。
+
 ## 8. 敏感字段清单
 
 | 表 | 字段 | 处理要求 |
@@ -440,7 +443,7 @@ erDiagram
 实际机制：
 
 1. 应用启动时，`extensions.init_db()` 调用 `Base.metadata.create_all()`，按 SQLAlchemy 模型一次性创建全部缺失的表，无需手动指定建表顺序（外键关系由 SQLAlchemy 自动处理）。
-2. 随后调用内部函数 `_apply_schema_updates()`，通过 `inspector.get_columns()` 检测个别历史新增字段（如 `conversions.output_format`、`source_subscriptions.node_cache_ttl_seconds`）是否已存在，缺失则执行幂等的 `ALTER TABLE ... ADD COLUMN`，用于兼容从旧版本升级、尚未包含该字段的既有数据库。
+2. 随后调用内部函数 `_apply_schema_updates()`，通过 `inspector.get_columns()` 检测个别历史新增字段（如 `conversions.output_format`、`conversions.last_definition_hash`、`source_subscriptions.node_cache_ttl_seconds`）是否已存在，缺失则执行幂等的 `ALTER TABLE ... ADD COLUMN`，用于兼容从旧版本升级、尚未包含该字段的既有数据库。
 3. 执行 `uv run flask --app run init-admin` 写入初始化数据：管理员用户、系统默认订阅规则、系统输出模板（Clash / Clash Meta / Sing-Box 三份）、系统配置默认值。
 
 后续若引入正式的 Alembic 迁移流程，需要先补齐 `alembic.ini` 与 `versions/` 目录，并将 `_apply_schema_updates()` 中的手工补丁迁移为标准迁移脚本。

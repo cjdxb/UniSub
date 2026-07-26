@@ -1,42 +1,64 @@
 # 订阅规则编写说明
 
-本文说明 UniSub 中“订阅规则”的写法。订阅规则用于决定最终 Clash / Mihomo 配置里的 `rules` 分流规则。
+本文说明 UniSub 中“订阅规则”的写法。订阅规则是最终配置中策略组、规则提供器和分流规则的唯一来源。
+
+运行时只读取数据库中当前输出订阅选择的规则；未选择时读取数据库系统默认规则。`backend/app/seeds/default_rule.yaml` 只在系统初始化或显式补装时复制进数据库，不是运行时兜底。数据库规则缺失、禁用或校验失败时，本次生成直接失败。
 
 ## 1. 规则内容是什么
 
-在 UniSub 里，订阅规则不是完整的 Clash 配置文件，只需要填写一个包含 `rules` 的 YAML 片段：
+订阅规则使用一个 YAML 文档描述：
 
 ```yaml
+proxy-groups:
+  - name: 节点选择
+    type: select
+    proxies: [自动选择, DIRECT]
+  - name: 自动选择
+    type: url-test
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    include-all-proxies: true
+rule-providers:
+  geoip-cn:
+    sing-box:
+      type: remote
+      format: binary
+      url: https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs
 rules:
   - DOMAIN-SUFFIX,google.com,节点选择
   - GEOIP,CN,DIRECT
   - MATCH,节点选择
 ```
 
-系统会自动生成以下内容：
+系统据此生成：
 
 - `proxies`：由你选择的原始订阅节点生成。
-- `proxy-groups`：由系统内置策略组生成，并自动填充节点。
-- `rules`：使用当前选择的订阅规则。
+- `proxy-groups`：只生成被 `rules` 引用的策略组及其依赖组。
+- `rule-providers`：只生成 `RULE-SET`、`GEOIP` 或 `GEOSITE` 实际需要的提供器。
+- `rules`：使用文档中的分流规则。
 
-因此，规则文件里通常不要再写 `proxies`、`proxy-groups`、`dns`、`mixed-port` 等完整配置项。这些属于系统输出模板或自动生成内容。
+`include-all-proxies: true` 会在生成时展开为当前订阅的实际节点；可以配合 `filter`、`exclude-filter` 和 `exclude-type` 筛选。`dns`、`mixed-port` 等运行参数仍属于系统输出模板。
 
 ## 2. 最小可用示例
 
 ```yaml
+proxy-groups:
+  - name: 节点选择
+    type: select
+    include-all-proxies: true
 rules:
-  - GEOIP,CN,DIRECT
   - MATCH,节点选择
 ```
 
 含义：
 
-- 中国大陆 IP 直连。
 - 其他所有流量走 `节点选择`。
 
 `MATCH` 是兜底规则，必须存在，建议永远放在最后。
 
 ## 3. 推荐基础规则
+
+下面各节为 `rules` 片段，使用时需与第 1 节的 `proxy-groups` 和所需 `rule-providers` 放在同一文档中。
 
 ```yaml
 rules:
@@ -60,7 +82,7 @@ rules:
 - DOMAIN-SUFFIX,google.com,节点选择
 ```
 
-这里的 `节点选择` 就是策略组名称。当前系统默认生成并支持引用这些策略组：
+这里的 `节点选择` 就是策略组名称。它必须在同一规则文档的 `proxy-groups` 中声明。系统默认规则提供下列常用定义，复制默认规则后可以自由增删：
 
 | 策略组 | 用途 |
 | --- | --- |
@@ -75,9 +97,17 @@ rules:
 | `DIRECT` | 直连 |
 | `REJECT` | 拒绝连接 |
 
-地区策略组会根据节点名自动归类。例如节点名包含 `HK`、`香港`、`港` 会进入 `香港节点`；包含 `JP`、`Tokyo`、`日本` 会进入 `日本节点`。
+地区策略组通过 `include-all-proxies: true` 与 `filter` 动态归类。例如：
 
-注意：如果某个地区没有匹配到任何节点，该地区策略组可能不会出现在最终输出里。规则中引用地区组时，最好确保你的节点名称能被正确识别。
+```yaml
+proxy-groups:
+  - name: 香港节点
+    type: select
+    include-all-proxies: true
+    filter: '(?i)HK|Hong Kong|香港|港'
+```
+
+如果 `rules` 没有引用某个策略组，该组即使在规则文档中有定义，也不会进入最终配置。如果引用的筛选组没有任何可用节点，生成会失败，避免输出不可用的空策略组。
 
 ## 5. 常见规则类型
 
@@ -103,6 +133,29 @@ rules:
   # 最终兜底
   - MATCH,节点选择
 ```
+
+### 5.1 Sing-Box 输出兼容范围
+
+生成 Sing-Box 配置时，UniSub 当前可以转换以下 Clash / Mihomo 规则类型：
+
+- `DOMAIN`
+- `DOMAIN-SUFFIX`
+- `DOMAIN-KEYWORD`
+- `IP-CIDR`
+- `IP-CIDR6`
+- `SRC-IP-CIDR`
+- `PROCESS-NAME`
+- `DST-PORT`
+- `SRC-PORT`
+- `NETWORK`
+- `GEOIP`
+- `GEOSITE`
+- `RULE-SET`
+- `MATCH`
+
+`DST-PORT` 和 `SRC-PORT` 的匹配内容必须是整数。`GEOIP`、`GEOSITE` 和 `RULE-SET` 必须能在同一规则文档的 `rule-providers` 中解析到对应的 `sing-box` 定义。
+
+如果规则包含当前无法转换的类型、端口值无效，或缺少 Sing-Box 规则提供器定义，Sing-Box 配置生成会直接失败。系统不会静默忽略该规则，也不会回退到硬编码或空规则配置。Clash / Clash Meta 输出仍按原始规则字符串生成，因此创建多平台输出订阅前，应按目标平台检查规则兼容性。
 
 规则基本格式：
 
@@ -174,11 +227,21 @@ rules:
 - `rules` 必须是非空数组。
 - `rules` 中每一项都必须是字符串。
 - 每条规则至少要包含规则类型和策略组。
+- 自定义策略必须在 `proxy-groups` 中定义，组名不能重复。
+- `RULE-SET` 必须引用同一文档中存在的 `rule-providers`。
+- 策略组必须提供 `proxies`，或启用 `include-all-proxies`。
 - 必须包含一条 `MATCH` 兜底规则。
+- 策略组类型只能使用 `select`、`url-test`、`fallback` 或 `load-balance`。
+- `filter`、`exclude-filter` 和 `exclude-type` 必须是有效的正则表达式。
+- 生成 Sing-Box 时，规则类型、端口值和规则提供器还必须满足第 5.1 节的目标平台要求。
 
 有效：
 
 ```yaml
+proxy-groups:
+  - name: 节点选择
+    type: select
+    include-all-proxies: true
 rules:
   - DOMAIN-SUFFIX,github.com,节点选择
   - MATCH,节点选择
@@ -210,9 +273,11 @@ rules:
 
 ## 10. 常见问题
 
-### 为什么只写 `rules`，不写完整配置
+### 为什么规则文档不包含端口和 DNS
 
-UniSub 会从原始订阅中解析节点，再统一生成完整 Clash / Mihomo YAML。规则只负责分流逻辑，完整配置由系统输出模板和生成器合成。
+UniSub 会从原始订阅中解析节点，再把规则文档中的 `proxy-groups`、`rule-providers` 和 `rules` 转换为目标平台配置。端口、DNS、日志等运行参数由系统输出模板提供。
+
+系统输出模板同样只从数据库读取。规则或模板内容变化后，旧生成缓存立即失效；源站故障回退也只允许使用由相同规则和模板内容生成的上一次结果。
 
 ### `MATCH` 应该走 `DIRECT` 还是 `节点选择`
 
@@ -245,15 +310,16 @@ rules:
 
 ### 可以引用自定义策略组吗
 
-当前生成器默认只生成系统内置策略组。除非后续系统模板和生成器明确支持自定义策略组，否则规则里应优先引用本文列出的策略组，避免客户端加载失败。
+可以。把自定义策略组写入同一规则文档的 `proxy-groups` 即可。未定义的策略组会在保存校验时被拒绝。
 
 ## 11. 保存前检查清单
 
 保存订阅规则前，建议检查：
 
-- YAML 缩进正确，顶层只有 `rules:`。
+- YAML 缩进正确，顶层按需包含 `proxy-groups`、`rule-providers` 和 `rules`。
 - 每条规则都用字符串形式写在 `- ` 后面。
-- 策略组名称没有写错，例如 `节点选择`、`DIRECT`、`REJECT`。
+- 每个自定义策略组都有对应定义，名称没有写错。
+- 每个 `RULE-SET` 都有对应规则提供器。
 - `MATCH` 存在，并且放在最后。
 - 地区策略组只有在对应地区节点存在时才引用。
 - 使用页面里的“校验”和“预览”确认最终 YAML 可以生成。

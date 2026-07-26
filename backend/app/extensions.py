@@ -50,6 +50,12 @@ def _apply_schema_updates(db_engine):
                     "ALTER TABLE conversions "
                     "ADD COLUMN output_format VARCHAR(32) NOT NULL DEFAULT 'clash_meta'"
                 ))
+        if "last_definition_hash" not in columns:
+            with db_engine.begin() as connection:
+                connection.execute(text(
+                    "ALTER TABLE conversions "
+                    "ADD COLUMN last_definition_hash VARCHAR(64)"
+                ))
 
     if "source_subscriptions" in tables:
         columns = {

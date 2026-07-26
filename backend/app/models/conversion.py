@@ -36,6 +36,7 @@ class Conversion(Base):
 
     node_count = Column(Integer, nullable=True)
     last_yaml = Column(Text, nullable=True)
+    last_definition_hash = Column(String(64), nullable=True)
     last_node_names = Column(Text, nullable=True)   # JSON
 
     last_success_at = Column(DateTime, nullable=True)

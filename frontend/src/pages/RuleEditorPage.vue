@@ -18,24 +18,9 @@ const router = useRouter()
 const ruleId = route.params.id as string | undefined
 const mode = computed(() => (ruleId ? 'edit' : 'create'))
 
-const DEFAULT_CONTENT = `# 订阅规则
-proxy-groups:
-  - name: 节点选择
-    type: select
-    proxies:
-      - 自动选择
-      - DIRECT
-  - name: 自动选择
-    type: url-test
-    url: https://www.gstatic.com/generate_204
-    interval: 300
-rules:
-  - GEOIP,CN,DIRECT
-  - MATCH,节点选择`
-
 const name = ref('')
-const content = ref(DEFAULT_CONTENT)
-const loading = ref(!!ruleId)
+const content = ref('')
+const loading = ref(true)
 const busy = ref(false)
 const validating = ref(false)
 const validation = ref<{ ok: boolean; errors: RuleValidationError[] } | null>(null)
@@ -43,10 +28,11 @@ const preview = ref(false)
 const previewYaml = ref('')
 
 onMounted(async () => {
-  if (!ruleId) return
   try {
-    const r = await rulesApi.get(ruleId)
-    name.value = r.name
+    const r = ruleId
+      ? await rulesApi.get(ruleId)
+      : await rulesApi.getDefault()
+    if (ruleId) name.value = r.name
     content.value = r.content || ''
   } catch (e) {
     toast(errorText(e instanceof ApiError ? e.code : undefined), 'error')

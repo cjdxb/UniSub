@@ -890,8 +890,10 @@ HTTP/1.1 403 Forbidden
 - 输出订阅缓存启用且未过期时直接返回缓存内容。
 - 输出订阅缓存禁用、未命中或过期时进入生成程序；生成程序优先使用每个原始订阅独立的节点缓存。
 - 成功响应附加 `X-UniSub-Output-Format` 响应头，标注实际输出格式（`clash` / `clash_meta` / `sing_box`）。
-- 刷新失败且允许回退时返回旧 YAML；当前实现暂未附加 `X-Cache: stale` 一类标记响应头，客户端无法从响应本身区分新鲜内容与回退内容。
+- 原始订阅拉取/解析失败且允许回退时，仅在当前数据库规则和模板的内容哈希与最近成功结果一致时返回旧配置；当前实现暂未附加 `X-Cache: stale` 一类标记响应头。
 - 刷新失败且不允许回退时返回 502。
+- 数据库规则或模板缺失、禁用、语法错误或引用错误时直接返回生成失败，不执行旧配置回退。
+- 输出缓存按“输出格式 + 数据库规则内容 + 数据库模板内容”的内容哈希隔离，任一内容变化后旧缓存立即不可命中。
 
 ## 8. 订阅规则接口
 
@@ -913,7 +915,7 @@ GET /api/rules
       {
         "id": "rule_sys",
         "name": "系统默认规则",
-        "content": "rules:\n  - MATCH,节点选择",
+        "content": "proxy-groups:\n  - name: 节点选择\n    type: select\n    include-all-proxies: true\nrules:\n  - MATCH,节点选择",
         "isSystem": true,
         "isDefault": true,
         "enabled": true,
@@ -930,6 +932,16 @@ GET /api/rules
 
 说明：当前实现列表项与详情共用同一序列化逻辑，列表项也包含完整 `content` 字段，并统一带分页信息。
 
+### 8.1.1 获取数据库系统默认规则
+
+新建规则编辑页使用此接口加载数据库中的系统默认规则，不在前端保存默认 YAML。
+
+```http
+GET /api/rules/default
+```
+
+成功响应字段同单条规则详情。数据库中不存在启用且有效的系统默认规则时返回 `CONFIG_VALIDATION_FAILED`，前端展示错误且编辑器不填充任何硬编码内容。
+
 ## 8.2 创建规则
 
 ```http
@@ -941,7 +953,7 @@ POST /api/rules
 ```json
 {
   "name": "我的规则",
-  "content": "rules:\n  - MATCH,节点选择"
+  "content": "proxy-groups:\n  - name: 节点选择\n    type: select\n    include-all-proxies: true\nrules:\n  - MATCH,节点选择"
 }
 ```
 
@@ -976,7 +988,7 @@ GET /api/rules/{id}
   "data": {
     "id": "rule_xxx",
     "name": "我的规则",
-    "content": "rules:\n  - MATCH,节点选择",
+    "content": "proxy-groups:\n  - name: 节点选择\n    type: select\n    include-all-proxies: true\nrules:\n  - MATCH,节点选择",
     "isSystem": false,
     "isDefault": false,
     "enabled": true
@@ -995,7 +1007,7 @@ PUT /api/rules/{id}
 ```json
 {
   "name": "我的规则",
-  "content": "rules:\n  - MATCH,节点选择"
+  "content": "proxy-groups:\n  - name: 节点选择\n    type: select\n    include-all-proxies: true\nrules:\n  - MATCH,节点选择"
 }
 ```
 
@@ -1054,7 +1066,7 @@ POST /api/rules/{id}/validate
 
 ```json
 {
-  "content": "rules:\n  - MATCH,节点选择"
+  "content": "proxy-groups:\n  - name: 节点选择\n    type: select\n    include-all-proxies: true\nrules:\n  - MATCH,节点选择"
 }
 ```
 
@@ -1109,7 +1121,7 @@ POST /api/rules/{id}/preview
 
 ```json
 {
-  "content": "rules:\n  - MATCH,节点选择"
+  "content": "proxy-groups:\n  - name: 节点选择\n    type: select\n    include-all-proxies: true\nrules:\n  - MATCH,节点选择"
 }
 ```
 
@@ -1250,7 +1262,7 @@ GET /api/admin/system-rules
   "success": true,
   "data": {
     "id": "rule_sys",
-    "content": "rules:\n  - MATCH,节点选择",
+    "content": "proxy-groups:\n  - name: 节点选择\n    type: select\n    include-all-proxies: true\nrules:\n  - MATCH,节点选择",
     "updatedAt": "2026-06-02T00:00:00Z"
   }
 }
@@ -1266,7 +1278,7 @@ PUT /api/admin/system-rules
 
 ```json
 {
-  "content": "rules:\n  - MATCH,节点选择"
+  "content": "proxy-groups:\n  - name: 节点选择\n    type: select\n    include-all-proxies: true\nrules:\n  - MATCH,节点选择"
 }
 ```
 
@@ -1298,6 +1310,10 @@ POST /api/admin/system-rules/preview
 ## 10.5 获取系统输出模板
 
 系统按 `clash` / `clash_meta` / `sing_box` 三个平台分别保存独立模板，需要通过 `platform` query 参数指定（缺省时使用默认平台）。
+
+接口只返回数据库记录。目标平台模板缺失、为空或无法解析时返回 `CONFIG_VALIDATION_FAILED`；不会返回代码或种子中的默认内容。
+
+当前实现差异：`GET /api/admin/template` 尚未在接口层捕获 `TemplateValidationError`。数据库模板缺失或无效时，异常会由全局 500 处理器转换为 `SERVER_ERROR`，而不是本节要求的 `CONFIG_VALIDATION_FAILED`。这是待修复的实现偏差；文档规定的目标行为仍是返回配置校验失败，并且绝不返回硬编码或种子模板。
 
 ```http
 GET /api/admin/template?platform=clash_meta
@@ -1339,6 +1355,8 @@ PUT /api/admin/template
   "data": {}
 }
 ```
+
+保存成功后立即清理全部输出订阅的 Redis 生成缓存；下一次拉取使用新模板内容哈希重新生成。更新系统默认规则时执行同样的全局失效；更新用户规则时只失效引用该规则的输出订阅缓存。
 
 ## 10.7 校验系统输出模板
 

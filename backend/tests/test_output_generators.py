@@ -8,16 +8,19 @@ from pydantic import ValidationError
 from app.schemas.conversion import CreateConversionSchema
 from app.services.template_service import TemplateValidationError, validate_template
 from app.services.yaml_generator import compatible_nodes, generate_config
-from app.services.setup_service import (
-    DEFAULT_CLASH_TEMPLATE,
-    DEFAULT_CLASH_META_TEMPLATE,
-    DEFAULT_SING_BOX_TEMPLATE,
-    DEFAULT_SYSTEM_RULE_CONTENT,
+from app.services.seed_loader import (
+    load_default_rule_seed,
+    load_template_seeds,
 )
-from app.services.mihomo_defaults import MIHOMO_SERVICE_GROUP_DEFAULTS
-from app.services.rule_service import validate_rule_content
+from app.services.rule_service import RuleValidationError, validate_rule_content
 from app.parsers.protocols.vless import parse_vless
 from app.parsers.singbox_json import parse_singbox_json
+
+DEFAULT_SYSTEM_RULE_CONTENT = load_default_rule_seed()
+_TEMPLATE_SEEDS = load_template_seeds()
+DEFAULT_CLASH_TEMPLATE = _TEMPLATE_SEEDS["clash"]
+DEFAULT_CLASH_META_TEMPLATE = _TEMPLATE_SEEDS["clash_meta"]
+DEFAULT_SING_BOX_TEMPLATE = _TEMPLATE_SEEDS["sing_box"]
 
 
 def _node(name: str, node_type: str, **raw_fields):
@@ -47,6 +50,30 @@ def _node(name: str, node_type: str, **raw_fields):
 
 
 RULES = """\
+proxy-groups:
+  - name: 节点选择
+    type: select
+    proxies: [自动选择, 故障转移, DIRECT]
+  - name: 自动选择
+    type: url-test
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    include-all-proxies: true
+  - name: 故障转移
+    type: fallback
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    include-all-proxies: true
+  - name: 香港节点
+    type: select
+    include-all-proxies: true
+    filter: 香港|HK
+rule-providers:
+  geoip-cn:
+    sing-box:
+      type: remote
+      format: binary
+      url: https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs
 rules:
   - DOMAIN-SUFFIX,example.com,节点选择
   - GEOIP,CN,DIRECT
@@ -103,7 +130,7 @@ def test_sing_box_generates_json_outbounds_groups_and_rules():
     assert outbounds["VLESS Reality"]["tls"]["reality"]["public_key"] == "public"
     assert outbounds["节点选择"]["type"] == "selector"
     assert outbounds["自动选择"]["type"] == "urltest"
-    assert outbounds["香港节点"]["outbounds"] == ["香港 SS"]
+    assert "香港节点" not in outbounds
 
     route = config["route"]
     assert route["final"] == "节点选择"
@@ -227,6 +254,36 @@ def test_sing_box_template_requires_json_while_clash_accepts_yaml():
         validate_template("mixed-port: 7890\n", "sing_box")
 
 
+@pytest.mark.parametrize(
+    ("output_format", "template"),
+    [
+        ("clash_meta", "invalid: ["),
+        ("sing_box", "{invalid"),
+    ],
+)
+def test_generator_rejects_invalid_templates_without_empty_fallback(
+    output_format,
+    template,
+):
+    with pytest.raises(ValueError, match="Invalid output template"):
+        generate_config(
+            [],
+            "rules:\n  - MATCH,DIRECT\n",
+            output_format,
+            template_override=template,
+        )
+
+
+def test_generator_rejects_invalid_rule_without_empty_fallback():
+    with pytest.raises(ValueError, match="Invalid rule YAML"):
+        generate_config(
+            [],
+            "rules: [",
+            "clash_meta",
+            template_override=DEFAULT_CLASH_META_TEMPLATE,
+        )
+
+
 def test_create_conversion_requires_supported_output_format():
     base = {"name": "test", "sourceIds": ["src_1"]}
 
@@ -239,7 +296,7 @@ def test_create_conversion_requires_supported_output_format():
     assert payload.outputFormat == "sing_box"
 
 
-def test_default_mihomo_template_has_required_dns_and_rule_providers():
+def test_default_mihomo_template_contains_only_base_runtime_settings():
     template = yaml.safe_load(DEFAULT_CLASH_META_TEMPLATE)
 
     assert template["ipv6"] is False
@@ -256,16 +313,9 @@ def test_default_mihomo_template_has_required_dns_and_rule_providers():
         "180.184.1.1",
     ]
 
-    providers = template["rule-providers"]
-    assert set(providers) == {
-        "ads-domain",
-        "tracker-domain",
-        "cloudflare-ip",
-        "telegram-ip",
-    }
-    assert providers["ads-domain"]["behavior"] == "domain"
-    assert providers["cloudflare-ip"]["behavior"] == "ipcidr"
-    assert all(provider["format"] == "mrs" for provider in providers.values())
+    assert "proxy-groups" not in template
+    assert "rule-providers" not in template
+    assert "rules" not in template
 
 
 def test_default_system_rules_cover_required_order_and_catch_all():
@@ -313,10 +363,26 @@ def test_mihomo_generation_builds_emoji_groups_with_all_node_options():
     assert groups["⚡ 自动选择"]["url"].startswith("https://")
     assert groups["🛟 故障转移"]["proxies"] == node_names
 
-    expected_group_names = {
-        name for name, _ in MIHOMO_SERVICE_GROUP_DEFAULTS
+    default_document = yaml.safe_load(DEFAULT_SYSTEM_RULE_CONTENT)
+    referenced_policies = {
+        (
+            rule.split(",")[1]
+            if rule.startswith("MATCH,")
+            else rule.split(",")[2]
+        )
+        for rule in default_document["rules"]
     }
-    assert expected_group_names.issubset(groups)
+    expected_group_names = {
+        group["name"]
+        for group in default_document["proxy-groups"]
+        if group["name"] in referenced_policies
+    }
+    expected_group_names.update({
+        "🚀 自选节点",
+        "⚡ 自动选择",
+        "🛟 故障转移",
+    })
+    assert set(groups) == expected_group_names
     expected_options = [
         "🚀 自选节点",
         "⚡ 自动选择",
@@ -326,5 +392,91 @@ def test_mihomo_generation_builds_emoji_groups_with_all_node_options():
         "REJECT",
     ]
     for group_name in expected_group_names:
-        assert groups[group_name]["proxies"] == expected_options
+        if group_name not in {
+            "🚀 自选节点",
+            "⚡ 自动选择",
+            "🛟 故障转移",
+        }:
+            assert groups[group_name]["proxies"] == expected_options
     assert config["rules"][-1] == "MATCH,🐟 漏网之鱼"
+
+
+def test_unreferenced_groups_and_rule_providers_are_removed_from_final_config():
+    document = yaml.safe_load(DEFAULT_SYSTEM_RULE_CONTENT)
+    document["rules"] = [
+        rule
+        for rule in document["rules"]
+        if "跟踪统计" not in rule and "tracker-domain" not in rule
+    ]
+    content = yaml.safe_dump(document, allow_unicode=True, sort_keys=False)
+
+    config = yaml.safe_load(generate_config(
+        [_node("香港 SS", "ss", cipher="aes-256-gcm", password="secret")],
+        content,
+        "clash_meta",
+        template_override=DEFAULT_CLASH_META_TEMPLATE,
+    ))
+
+    assert "tracker-domain" not in config.get("rule-providers", {})
+    assert all(
+        group["name"] != "🕵️ 跟踪统计"
+        for group in config["proxy-groups"]
+    )
+    assert all("跟踪统计" not in rule for rule in config["rules"])
+
+
+def test_referenced_filtered_group_is_populated_from_current_nodes():
+    document = yaml.safe_load(RULES)
+    document["proxy-groups"][0]["proxies"].insert(0, "香港节点")
+    content = yaml.safe_dump(document, allow_unicode=True, sort_keys=False)
+
+    config = json.loads(generate_config(
+        [
+            _node("香港 SS", "ss", cipher="aes-256-gcm", password="secret"),
+            _node("美国 SS", "ss", cipher="aes-256-gcm", password="secret"),
+        ],
+        content,
+        "sing_box",
+        template_override=DEFAULT_SING_BOX_TEMPLATE,
+    ))
+    outbounds = {item["tag"]: item for item in config["outbounds"]}
+
+    assert outbounds["香港节点"]["outbounds"] == ["香港 SS"]
+
+
+def test_referenced_filtered_group_rejects_empty_actual_output_but_allows_preview():
+    document = yaml.safe_load(RULES)
+    document["proxy-groups"][0]["proxies"].insert(0, "香港节点")
+    content = yaml.safe_dump(document, allow_unicode=True, sort_keys=False)
+
+    preview = json.loads(generate_config(
+        [],
+        content,
+        "sing_box",
+        template_override=DEFAULT_SING_BOX_TEMPLATE,
+    ))
+    preview_outbounds = {
+        item["tag"]: item
+        for item in preview["outbounds"]
+    }
+    assert preview_outbounds["香港节点"]["outbounds"] == ["direct"]
+
+    with pytest.raises(ValueError, match="has no matching proxy nodes"):
+        generate_config(
+            [_node("美国 SS", "ss", cipher="aes-256-gcm", password="secret")],
+            content,
+            "clash_meta",
+            template_override=DEFAULT_CLASH_META_TEMPLATE,
+        )
+
+
+def test_rule_validation_rejects_undefined_groups_and_providers():
+    with pytest.raises(RuleValidationError, match="undefined proxy group"):
+        validate_rule_content("rules:\n  - MATCH,不存在\n")
+
+    with pytest.raises(RuleValidationError, match="undefined rule provider"):
+        validate_rule_content(
+            "rules:\n"
+            "  - RULE-SET,missing,DIRECT\n"
+            "  - MATCH,DIRECT\n"
+        )

@@ -38,7 +38,7 @@ bp = Blueprint("admin", __name__)
 def get_system_rules():
     rule = (
         db_session.query(SubscriptionRule)
-        .filter_by(is_system=True, enabled=True)
+        .filter_by(is_system=True, is_default=True, enabled=True)
         .first()
     )
     if rule is None:
@@ -63,7 +63,7 @@ def update_system_rules():
 
     rule = (
         db_session.query(SubscriptionRule)
-        .filter_by(is_system=True, enabled=True)
+        .filter_by(is_system=True, is_default=True, enabled=True)
         .first()
     )
     if rule is None:
@@ -143,7 +143,6 @@ def update_template():
     except (TemplateValidationError, ValueError) as exc:
         return error_response(ErrorCode.CONFIG_VALIDATION_FAILED, "errors.configValidationFailed",
                               details={"detail": str(exc)}, status_code=400)
-    invalidate_all_cached_output_subscriptions()
     return success_response({})
 
 
@@ -176,10 +175,23 @@ def preview_template():
             raw.get("outputFormat") or request.args.get("platform")
         )
         validate_template(content, output_format)
-        from app.services.setup_service import DEFAULT_SYSTEM_RULE_CONTENT
+        system_rule = (
+            db_session.query(SubscriptionRule)
+            .filter_by(
+                is_system=True,
+                is_default=True,
+                enabled=True,
+            )
+            .first()
+        )
+        if system_rule is None:
+            raise TemplateValidationError(
+                "System default rule is not configured in the database"
+            )
+        validate_rule_content(system_rule.content)
         config_str = generate_config(
             [],
-            DEFAULT_SYSTEM_RULE_CONTENT,
+            system_rule.content,
             template_override=content,
             output_format=output_format,
         )

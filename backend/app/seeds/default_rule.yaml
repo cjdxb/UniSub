@@ -1,101 +1,112 @@
-"""Default Clash Meta / Mihomo template, policy groups, and routing rules."""
+proxy-groups:
+  # include-all-proxies 由生成器展开为当前订阅的实际节点。
+  - name: 节点选择
+    type: select
+    proxies: [自动选择, 故障转移, DIRECT]
+  - name: 自动选择
+    type: url-test
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    include-all-proxies: true
+  - name: 故障转移
+    type: fallback
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    include-all-proxies: true
+  - name: 香港节点
+    type: select
+    include-all-proxies: true
+    filter: '(?i)HK|Hong Kong|香港|港'
+  - name: 日本节点
+    type: select
+    include-all-proxies: true
+    filter: '(?i)JP|Japan|Tokyo|Osaka|日本|日[^期]'
+  - name: 美国节点
+    type: select
+    include-all-proxies: true
+    filter: '(?i)US|United States|America|Los Angeles|美国|美[^食]'
+  - name: 新加坡节点
+    type: select
+    include-all-proxies: true
+    filter: '(?i)SG|Singapore|新加坡|狮城'
+  - name: 台湾节点
+    type: select
+    include-all-proxies: true
+    filter: '(?i)TW|Taiwan|台湾|台[^风]'
 
-MIHOMO_HEALTH_CHECK_URL = "https://www.gstatic.com/generate_204"
+  # 系统默认规则使用的带图标策略组。
+  - name: 🚀 自选节点
+    type: select
+    include-all-proxies: true
+  - name: ⚡ 自动选择
+    type: url-test
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+    lazy: true
+    include-all-proxies: true
+  - name: 🛟 故障转移
+    type: fallback
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    lazy: true
+    include-all-proxies: true
 
-# Every dynamic service group exposes the same ordered options: the three
-# managed exits, every original node, and the two built-in policies. The
-# preferred-policy metadata remains available for routing documentation, but
-# must not change the displayed option order.
-MIHOMO_SERVICE_GROUP_DEFAULTS = [
-    ("🏢 全球办公", "🚀 自选节点"),
-    ("💬 社交媒体", "🚀 自选节点"),
-    ("🤖 人工智能", "🚀 自选节点"),
-    ("🧑‍💻 开发工具", "🚀 自选节点"),
-    ("☁️ Cloudflare", "🚀 自选节点"),
-    ("🎮 游戏平台", "⚡ 自动选择"),
-    ("🕹️ 游戏联机", "⚡ 自动选择"),
-    ("⬇️ 下载与更新", "DIRECT"),
-    ("✈️ Telegram", "🚀 自选节点"),
-    ("🎵 TikTok", "🚀 自选节点"),
-    ("▶️ YouTube", "🚀 自选节点"),
-    ("🎬 HBO", "🚀 自选节点"),
-    ("🎞️ Netflix", "🚀 自选节点"),
-    ("🏰 Disney+", "🚀 自选节点"),
-    ("📦 Amazon Prime", "🚀 自选节点"),
-    ("📺 国外流媒体", "🚀 自选节点"),
-    ("Ⓜ️ 微软服务", "🚀 自选节点"),
-    ("🍎 苹果服务", "🚀 自选节点"),
-    ("🔍 谷歌服务", "🚀 自选节点"),
-    ("🇨🇳 中国大陆网络", "DIRECT"),
-    ("🏠 私有网络", "DIRECT"),
-    ("🧲 BT/PT服务", "DIRECT"),
-    ("🛑 广告服务", "REJECT"),
-    ("🕵️ 跟踪统计", "REJECT"),
-    ("🐟 漏网之鱼", "🚀 自选节点"),
-]
+  # 业务策略组由 rules 的实际引用决定是否进入最终配置。
+  - &service-group
+    name: 🏢 全球办公
+    type: select
+    proxies: [🚀 自选节点, ⚡ 自动选择, 🛟 故障转移, DIRECT, REJECT]
+    include-all-proxies: true
+  - <<: *service-group
+    name: 💬 社交媒体
+  - <<: *service-group
+    name: 🤖 人工智能
+  - <<: *service-group
+    name: 🧑‍💻 开发工具
+  - <<: *service-group
+    name: ☁️ Cloudflare
+  - <<: *service-group
+    name: 🎮 游戏平台
+  - <<: *service-group
+    name: 🕹️ 游戏联机
+  - <<: *service-group
+    name: ⬇️ 下载与更新
+  - <<: *service-group
+    name: ✈️ Telegram
+  - <<: *service-group
+    name: 🎵 TikTok
+  - <<: *service-group
+    name: ▶️ YouTube
+  - <<: *service-group
+    name: 🎬 HBO
+  - <<: *service-group
+    name: 🎞️ Netflix
+  - <<: *service-group
+    name: 🏰 Disney+
+  - <<: *service-group
+    name: 📦 Amazon Prime
+  - <<: *service-group
+    name: 📺 国外流媒体
+  - <<: *service-group
+    name: Ⓜ️ 微软服务
+  - <<: *service-group
+    name: 🍎 苹果服务
+  - <<: *service-group
+    name: 🔍 谷歌服务
+  - <<: *service-group
+    name: 🇨🇳 中国大陆网络
+  - <<: *service-group
+    name: 🏠 私有网络
+  - <<: *service-group
+    name: 🧲 BT/PT服务
+  - <<: *service-group
+    name: 🛑 广告服务
+  - <<: *service-group
+    name: 🕵️ 跟踪统计
+  - <<: *service-group
+    name: 🐟 漏网之鱼
 
-DEFAULT_CLASH_META_TEMPLATE = """\
-mixed-port: 7890
-allow-lan: true
-mode: rule
-log-level: info
-ipv6: false
-unified-delay: true
-tcp-concurrent: true
-find-process-mode: strict
-global-client-fingerprint: chrome
-profile:
-  store-selected: true
-  store-fake-ip: true
-dns:
-  enable: true
-  listen: 0.0.0.0:1053
-  ipv6: false
-  enhanced-mode: fake-ip
-  fake-ip-range: 198.18.0.1/16
-  fake-ip-filter:
-    - '*.lan'
-    - '*.local'
-    - '*.home.arpa'
-    - 'nutsim.com'
-    - '+.nutsim.com'
-    - 'nutsim.cn'
-    - '+.nutsim.cn'
-  use-hosts: true
-  use-system-hosts: true
-  default-nameserver:
-    - 223.5.5.5
-    - 119.29.29.29
-  nameserver:
-    - https://dns.alidns.com/dns-query
-    - https://doh.pub/dns-query
-  fallback:
-    - tls://1.1.1.1
-    - tls://8.8.8.8
-  fallback-filter:
-    geoip: true
-    geoip-code: CN
-    geosite:
-      - gfw
-  proxy-server-nameserver:
-    - https://dns.alidns.com/dns-query
-    - https://doh.pub/dns-query
-  nameserver-policy:
-    'nutsim.com':
-      - 10.6.106.53
-      - 180.184.1.1
-    '+.nutsim.com':
-      - 10.6.106.53
-      - 180.184.1.1
-    'nutsim.cn':
-      - 10.6.106.53
-      - 180.184.1.1
-    '+.nutsim.cn':
-      - 10.6.106.53
-      - 180.184.1.1
-    'geosite:cn':
-      - https://dns.alidns.com/dns-query
-      - https://doh.pub/dns-query
 rule-providers:
   ads-domain:
     type: http
@@ -104,6 +115,10 @@ rule-providers:
     path: ./ruleset/ads-domain.mrs
     url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ads-all.mrs
     interval: 86400
+    sing-box:
+      type: remote
+      format: binary
+      url: https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs
   tracker-domain:
     type: http
     behavior: domain
@@ -111,6 +126,10 @@ rule-providers:
     path: ./ruleset/tracker-domain.mrs
     url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/tracker.mrs
     interval: 86400
+    sing-box:
+      type: remote
+      format: binary
+      url: https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-tracker.srs
   cloudflare-ip:
     type: http
     behavior: ipcidr
@@ -118,6 +137,10 @@ rule-providers:
     path: ./ruleset/cloudflare-ip.mrs
     url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cloudflare.mrs
     interval: 86400
+    sing-box:
+      type: remote
+      format: binary
+      url: https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cloudflare.srs
   telegram-ip:
     type: http
     behavior: ipcidr
@@ -125,9 +148,21 @@ rule-providers:
     path: ./ruleset/telegram-ip.mrs
     url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/telegram.mrs
     interval: 86400
-"""
+    sing-box:
+      type: remote
+      format: binary
+      url: https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-telegram.srs
+  geoip-cn:
+    sing-box:
+      type: remote
+      format: binary
+      url: https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs
+  geosite-cn:
+    sing-box:
+      type: remote
+      format: binary
+      url: https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs
 
-DEFAULT_SYSTEM_RULE_CONTENT = """\
 rules:
   # 私有网络必须优先于公网服务，nutsim 流量与 DNS 策略相互独立。
   - DOMAIN-SUFFIX,nutsim.com,🏠 私有网络
@@ -397,4 +432,3 @@ rules:
 
   # 所有规则之后的唯一兜底。
   - MATCH,🐟 漏网之鱼
-"""

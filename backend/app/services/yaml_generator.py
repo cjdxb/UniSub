@@ -1,15 +1,10 @@
 """Platform-aware Clash/Mihomo YAML and Sing-Box JSON generator."""
 import copy
 import json
-import logging
+import re
 
 import yaml
 
-from app.services.node_pipeline import classify_node_region
-from app.services.mihomo_defaults import (
-    MIHOMO_HEALTH_CHECK_URL,
-    MIHOMO_SERVICE_GROUP_DEFAULTS,
-)
 from app.services.output_formats import (
     OUTPUT_FORMAT_CLASH,
     OUTPUT_FORMAT_CLASH_META,
@@ -17,16 +12,6 @@ from app.services.output_formats import (
     validate_output_format,
 )
 from app.services.template_service import get_template
-
-logger = logging.getLogger(__name__)
-
-REGION_GROUP_NAMES = {
-    "香港节点",
-    "日本节点",
-    "美国节点",
-    "新加坡节点",
-    "台湾节点",
-}
 
 CLASH_SUPPORTED_TYPES = {"ss", "ssr", "vmess", "trojan"}
 CLASH_META_SUPPORTED_TYPES = CLASH_SUPPORTED_TYPES | {
@@ -72,7 +57,7 @@ def compatible_nodes(nodes: list, output_format: str) -> list:
     return compatible
 
 
-def generate_config(nodes: list, rule_content: str = None, output_format: str = "clash_meta",
+def generate_config(nodes: list, rule_content: str, output_format: str = "clash_meta",
                     template_override: str = None) -> str:
     """Generate a complete config for the selected output platform."""
     output_format = validate_output_format(output_format)
@@ -89,69 +74,216 @@ def _generate_clash_yaml(nodes: list, rule_content: str, output_format: str,
         else get_template(output_format)
     )
     try:
-        config = yaml.safe_load(template_str) or {}
-    except yaml.YAMLError:
-        config = {}
+        config = yaml.safe_load(template_str)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Invalid output template YAML: {exc}") from exc
+    if not isinstance(config, dict):
+        raise ValueError("Output template must be a YAML mapping")
 
     platform_nodes = compatible_nodes(nodes, output_format)
 
     proxy_list = []
-    proxy_names = []
     for node in platform_nodes:
         raw = copy.deepcopy(node.get("raw", {}))
         raw["name"] = node["name"]
         proxy_list.append(raw)
-        proxy_names.append(node["name"])
     config["proxies"] = proxy_list
 
-    config["proxy-groups"] = _build_mihomo_groups(proxy_names)
-    config["rules"] = _parse_clash_rules(rule_content)
+    rule_document = _parse_rule_document(rule_content)
+    config["proxy-groups"] = _build_proxy_groups(
+        rule_document,
+        platform_nodes,
+    )
+    rule_providers = _build_clash_rule_providers(rule_document)
+    if rule_providers:
+        config["rule-providers"] = rule_providers
+    else:
+        config.pop("rule-providers", None)
+    config["rules"] = rule_document.get("rules", [])
     return yaml.dump(config, allow_unicode=True, sort_keys=False, default_flow_style=False)
 
 
-def _build_mihomo_groups(proxy_names: list[str]) -> list[dict]:
-    """Build all managed Mihomo groups and inject the current original nodes."""
-    groups = []
-    managed_exits = ["🚀 自选节点", "⚡ 自动选择", "🛟 故障转移"]
+BUILTIN_POLICIES = {
+    "DIRECT",
+    "REJECT",
+    "REJECT-DROP",
+}
 
-    if proxy_names:
-        groups.extend([
-            {
-                "name": "🚀 自选节点",
-                "type": "select",
-                "proxies": proxy_names[:],
-            },
-            {
-                "name": "⚡ 自动选择",
-                "type": "url-test",
-                "url": MIHOMO_HEALTH_CHECK_URL,
-                "interval": 300,
-                "tolerance": 50,
-                "lazy": True,
-                "proxies": proxy_names[:],
-            },
-            {
-                "name": "🛟 故障转移",
-                "type": "fallback",
-                "url": MIHOMO_HEALTH_CHECK_URL,
-                "interval": 300,
-                "lazy": True,
-                "proxies": proxy_names[:],
-            },
-        ])
 
-    common_options = (
-        managed_exits + proxy_names + ["DIRECT", "REJECT"]
-        if proxy_names
-        else ["DIRECT", "REJECT"]
+def _parse_rule_document(rule_content: str) -> dict:
+    if not rule_content:
+        raise ValueError("Rule content is required")
+    try:
+        parsed = yaml.safe_load(rule_content)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Invalid rule YAML: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("Rule content must be a YAML mapping")
+    return parsed
+
+
+def _rule_policy(raw_rule: str) -> str | None:
+    if not isinstance(raw_rule, str):
+        return None
+    parts = [part.strip() for part in raw_rule.split(",")]
+    if not parts:
+        return None
+    if parts[0].upper() == "MATCH":
+        return parts[1] if len(parts) >= 2 else None
+    return parts[2] if len(parts) >= 3 else None
+
+
+def _referenced_group_definitions(rule_document: dict) -> list[dict]:
+    definitions = rule_document.get("proxy-groups")
+    if not isinstance(definitions, list):
+        return []
+
+    ordered = [item for item in definitions if isinstance(item, dict)]
+    by_name = {
+        item.get("name"): item
+        for item in ordered
+        if isinstance(item.get("name"), str)
+    }
+    needed = {
+        policy
+        for policy in (
+            _rule_policy(rule)
+            for rule in rule_document.get("rules", [])
+        )
+        if policy in by_name
+    }
+
+    pending = list(needed)
+    while pending:
+        name = pending.pop()
+        definition = by_name[name]
+        for target in definition.get("proxies", []):
+            if target in by_name and target not in needed:
+                needed.add(target)
+                pending.append(target)
+
+    return [item for item in ordered if item.get("name") in needed]
+
+
+def _matches_node_filter(node: dict, definition: dict) -> bool:
+    name = node.get("name", "")
+    include_filter = definition.get("filter")
+    exclude_filter = definition.get("exclude-filter")
+    exclude_type = definition.get("exclude-type")
+    try:
+        if include_filter and re.search(str(include_filter), name) is None:
+            return False
+        if exclude_filter and re.search(str(exclude_filter), name):
+            return False
+        if exclude_type and re.search(
+            str(exclude_type),
+            str(node.get("type", "")),
+            flags=re.IGNORECASE,
+        ):
+            return False
+    except re.error as exc:
+        raise ValueError(
+            f"Invalid proxy group filter for '{definition.get('name')}': {exc}"
+        ) from exc
+    return True
+
+
+def _expand_proxy_group(definition: dict, nodes: list[dict]) -> dict:
+    group = copy.deepcopy(definition)
+    include_nodes = bool(
+        group.pop("include-all", False)
+        or group.pop("include-all-proxies", False)
     )
-    for group_name, _default_policy in MIHOMO_SERVICE_GROUP_DEFAULTS:
-        groups.append({
-            "name": group_name,
-            "type": "select",
-            "proxies": common_options[:],
-        })
+    group.pop("include-all-providers", None)
+    group.pop("filter", None)
+    group.pop("exclude-filter", None)
+    group.pop("exclude-type", None)
+
+    proxies = list(group.get("proxies") or [])
+    if include_nodes:
+        matched_names = [
+            node["name"]
+            for node in nodes
+            if _matches_node_filter(node, definition)
+        ]
+        insertion_index = next(
+            (
+                index
+                for index, target in enumerate(proxies)
+                if str(target).upper() in BUILTIN_POLICIES
+            ),
+            len(proxies),
+        )
+        proxies[insertion_index:insertion_index] = matched_names
+
+    group["proxies"] = list(dict.fromkeys(proxies))
+    return group
+
+
+def _build_proxy_groups(rule_document: dict, nodes: list[dict]) -> list[dict]:
+    groups = [
+        _expand_proxy_group(definition, nodes)
+        for definition in _referenced_group_definitions(rule_document)
+    ]
+    if not nodes:
+        for group in groups:
+            if not group.get("proxies"):
+                group["proxies"] = ["DIRECT"]
+        return groups
+
+    available_targets = {
+        *(group["name"] for group in groups),
+        *(node["name"] for node in nodes),
+        *BUILTIN_POLICIES,
+    }
+    for group in groups:
+        targets = group.get("proxies", [])
+        if not targets:
+            raise ValueError(
+                f"Proxy group '{group['name']}' has no matching proxy nodes"
+            )
+        unknown_targets = [
+            target for target in targets
+            if target not in available_targets
+        ]
+        if unknown_targets:
+            raise ValueError(
+                f"Proxy group '{group['name']}' references unavailable proxy "
+                f"'{unknown_targets[0]}'"
+            )
     return groups
+
+
+def _referenced_rule_provider_names(rule_document: dict) -> set[str]:
+    names = set()
+    for raw_rule in rule_document.get("rules", []):
+        if not isinstance(raw_rule, str):
+            raise ValueError("Rule entries must be strings")
+        parts = [part.strip() for part in raw_rule.split(",")]
+        if len(parts) >= 2 and parts[0].upper() == "RULE-SET":
+            names.add(parts[1])
+    return names
+
+
+def _build_clash_rule_providers(rule_document: dict) -> dict:
+    definitions = rule_document.get("rule-providers")
+    if not isinstance(definitions, dict):
+        return {}
+
+    referenced_names = _referenced_rule_provider_names(rule_document)
+    providers = {}
+    for name, definition in definitions.items():
+        if name not in referenced_names:
+            continue
+        if not isinstance(definition, dict):
+            continue
+        clash_definition = definition.get("clash", definition)
+        if not isinstance(clash_definition, dict):
+            continue
+        clash_definition = copy.deepcopy(clash_definition)
+        clash_definition.pop("sing-box", None)
+        providers[name] = clash_definition
+    return providers
 
 
 def _generate_sing_box(nodes: list, rule_content: str,
@@ -163,96 +295,100 @@ def _generate_sing_box(nodes: list, rule_content: str,
     )
     try:
         config = json.loads(template_str)
-    except (json.JSONDecodeError, TypeError):
-        config = {}
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise ValueError(f"Invalid output template JSON: {exc}") from exc
+    if not isinstance(config, dict):
+        raise ValueError("Output template must be a JSON object")
 
     platform_nodes = compatible_nodes(nodes, OUTPUT_FORMAT_SING_BOX)
     node_outbounds = [_node_to_sing_box(node) for node in platform_nodes]
-    node_names = [node["name"] for node in platform_nodes]
+    rule_document = _parse_rule_document(rule_content)
+    groups = _build_proxy_groups(rule_document, platform_nodes)
+    group_outbounds = [
+        _proxy_group_to_sing_box(group)
+        for group in groups
+    ]
+    referenced_targets = {
+        target
+        for group in groups
+        for target in group.get("proxies", [])
+    }
+    referenced_targets.update(
+        filter(
+            None,
+            (
+                _rule_policy(rule)
+                for rule in rule_document.get("rules", [])
+            ),
+        )
+    )
 
-    outbounds = []
-    if node_names:
-        outbounds.extend([
-            {
-                "type": "selector",
-                "tag": "节点选择",
-                "outbounds": ["自动选择"] + node_names + ["direct"],
-                "default": "自动选择",
-            },
-            {
-                "type": "urltest",
-                "tag": "自动选择",
-                "outbounds": node_names,
-                "url": "https://www.gstatic.com/generate_204",
-                "interval": "5m",
-            },
-            {
-                # Sing-Box has no fallback outbound. A URLTest provides the
-                # closest automatic failover behavior for existing rule names.
-                "type": "urltest",
-                "tag": "故障转移",
-                "outbounds": node_names,
-                "url": "https://www.gstatic.com/generate_204",
-                "interval": "5m",
-            },
-        ])
-    else:
-        outbounds.append({
-            "type": "selector",
-            "tag": "节点选择",
-            "outbounds": ["direct"],
-            "default": "direct",
-        })
-
-    for region_name in REGION_GROUP_NAMES:
-        region_nodes = [
-            node["name"]
-            for node in platform_nodes
-            if region_name in classify_node_region(node["name"])
-        ]
-        if region_nodes:
-            outbounds.append({
-                "type": "selector",
-                "tag": region_name,
-                "outbounds": region_nodes,
-            })
-
+    outbounds = group_outbounds
     outbounds.extend(node_outbounds)
-    outbounds.append({"type": "direct", "tag": "direct"})
+    if any(str(target).upper() == "DIRECT" for target in referenced_targets):
+        outbounds.append({"type": "direct", "tag": "direct"})
+    if any(
+        str(target).upper() in {"REJECT", "REJECT-DROP"}
+        for target in referenced_targets
+    ):
+        outbounds.append({"type": "block", "tag": "reject"})
     config["outbounds"] = outbounds
 
     route = config.setdefault("route", {})
     template_rules = route.get("rules")
     if not isinstance(template_rules, list):
         template_rules = []
-    converted_rules, final_outbound, rule_sets = _convert_rules_to_sing_box(rule_content)
+    converted_rules, final_outbound, rule_sets = _convert_rules_to_sing_box(
+        rule_document
+    )
     route["rules"] = template_rules + converted_rules
     if final_outbound:
         route["final"] = final_outbound
+    else:
+        route.pop("final", None)
     if rule_sets:
-        existing_rule_sets = route.get("rule_set")
-        if not isinstance(existing_rule_sets, list):
-            existing_rule_sets = []
-        existing_tags = {
-            item.get("tag") for item in existing_rule_sets if isinstance(item, dict)
-        }
-        route["rule_set"] = existing_rule_sets + [
-            item for item in rule_sets if item["tag"] not in existing_tags
-        ]
+        route["rule_set"] = rule_sets
+    else:
+        route.pop("rule_set", None)
 
     return json.dumps(config, ensure_ascii=False, indent=2) + "\n"
 
 
-def _parse_clash_rules(rule_content: str | None) -> list:
-    if not rule_content:
-        return []
-    try:
-        parsed = yaml.safe_load(rule_content)
-        if isinstance(parsed, dict) and isinstance(parsed.get("rules"), list):
-            return parsed["rules"]
-    except yaml.YAMLError:
-        logger.warning("Failed to parse rule content; using empty rules")
-    return []
+def _proxy_group_to_sing_box(group: dict) -> dict:
+    group_type = str(group.get("type", "select")).lower()
+    outbound_type = "selector" if group_type == "select" else "urltest"
+    targets = [
+        _policy_to_sing_box_target(str(target))
+        for target in group.get("proxies", [])
+    ]
+    targets = list(dict.fromkeys(filter(None, targets)))
+    if not targets:
+        raise ValueError(f"Proxy group '{group.get('name')}' has no available outbounds")
+
+    outbound = {
+        "type": outbound_type,
+        "tag": group["name"],
+        "outbounds": targets,
+    }
+    if outbound_type == "selector":
+        outbound["default"] = targets[0]
+    else:
+        if group.get("url"):
+            outbound["url"] = group["url"]
+        if group.get("interval") not in (None, ""):
+            outbound["interval"] = _seconds_duration(group["interval"])
+        if group.get("tolerance") not in (None, ""):
+            outbound["tolerance"] = group["tolerance"]
+    return outbound
+
+
+def _policy_to_sing_box_target(policy: str) -> str:
+    upper = policy.strip().upper()
+    if upper == "DIRECT":
+        return "direct"
+    if upper in {"REJECT", "REJECT-DROP"}:
+        return "reject"
+    return policy.strip()
 
 
 def _node_to_sing_box(node: dict) -> dict:
@@ -518,13 +654,33 @@ def _route_action(policy: str) -> dict:
     return {"action": "route", "outbound": outbound}
 
 
-def _convert_rules_to_sing_box(rule_content: str | None):
+def _sing_box_rule_set(
+    name: str,
+    provider_definitions: dict,
+) -> dict:
+    definition = provider_definitions.get(name)
+    if not isinstance(definition, dict):
+        raise ValueError(f"Missing rule provider '{name}' for Sing-Box output")
+    sing_box_definition = definition.get("sing-box")
+    if not isinstance(sing_box_definition, dict):
+        raise ValueError(
+            f"Rule provider '{name}' has no 'sing-box' definition"
+        )
+    rule_set = copy.deepcopy(sing_box_definition)
+    rule_set["tag"] = name
+    return rule_set
+
+
+def _convert_rules_to_sing_box(rule_document: dict):
     converted = []
     final_outbound = None
     rule_sets = []
     rule_set_tags = set()
+    provider_definitions = rule_document.get("rule-providers")
+    if not isinstance(provider_definitions, dict):
+        provider_definitions = {}
 
-    for raw_rule in _parse_clash_rules(rule_content):
+    for raw_rule in rule_document.get("rules", []):
         if not isinstance(raw_rule, str):
             continue
         parts = [part.strip() for part in raw_rule.split(",")]
@@ -537,7 +693,7 @@ def _convert_rules_to_sing_box(rule_content: str | None):
                 final_outbound = outbound
             continue
         if len(parts) < 3:
-            continue
+            raise ValueError(f"Invalid Sing-Box source rule: '{raw_rule}'")
 
         value, policy = parts[1], parts[2]
         field_map = {
@@ -557,8 +713,10 @@ def _convert_rules_to_sing_box(rule_content: str | None):
             if field in {"port", "source_port"}:
                 try:
                     match_value = int(value)
-                except ValueError:
-                    continue
+                except ValueError as exc:
+                    raise ValueError(
+                        f"Invalid port in Sing-Box source rule: '{raw_rule}'"
+                    ) from exc
             else:
                 match_value = value.lower() if field == "network" else value
             converted.append({field: match_value, **_route_action(policy)})
@@ -570,18 +728,23 @@ def _convert_rules_to_sing_box(rule_content: str | None):
             converted.append({"rule_set": tag, **_route_action(policy)})
             if tag not in rule_set_tags:
                 rule_set_tags.add(tag)
-                repository = "sing-geoip" if prefix == "geoip" else "sing-geosite"
-                rule_sets.append({
-                    "type": "remote",
-                    "tag": tag,
-                    "format": "binary",
-                    "url": (
-                        f"https://raw.githubusercontent.com/SagerNet/{repository}/"
-                        f"rule-set/{tag}.srs"
-                    ),
-                })
+                rule_sets.append(
+                    _sing_box_rule_set(tag, provider_definitions)
+                )
             continue
 
-        logger.warning("Skipping unsupported Sing-Box rule type: %s", rule_type)
+        if rule_type == "RULE-SET":
+            tag = value
+            converted.append({"rule_set": tag, **_route_action(policy)})
+            if tag not in rule_set_tags:
+                rule_set_tags.add(tag)
+                rule_sets.append(
+                    _sing_box_rule_set(tag, provider_definitions)
+                )
+            continue
+
+        raise ValueError(
+            f"Unsupported Sing-Box source rule type: '{rule_type}'"
+        )
 
     return converted, final_outbound, rule_sets

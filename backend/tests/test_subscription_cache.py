@@ -36,14 +36,42 @@ def test_cache_set_get_and_expiry(monkeypatch):
         900,
     )
     assert subscription_cache.get_cached_output_subscription("conv_1") == "proxies: []"
-    assert fake_redis.expiries["test:output-subscription:v1:conv_1"] == 900
+    assert fake_redis.expiries["test:output-subscription:v2:conv_1"] == 900
+
+
+def test_output_cache_is_scoped_by_rule_and_template_hash(monkeypatch):
+    fake_redis = _FakeRedis()
+    monkeypatch.setattr(subscription_cache, "_get_client", lambda: fake_redis)
+    monkeypatch.setenv("REDIS_KEY_PREFIX", "test")
+
+    subscription_cache.set_cached_output_subscription(
+        "conv_1",
+        "old config",
+        900,
+        "old-definition",
+    )
+
+    assert (
+        subscription_cache.get_cached_output_subscription(
+            "conv_1",
+            "old-definition",
+        )
+        == "old config"
+    )
+    assert (
+        subscription_cache.get_cached_output_subscription(
+            "conv_1",
+            "new-definition",
+        )
+        is None
+    )
 
 
 def test_bulk_invalidation_only_deletes_subscription_configs(monkeypatch):
     fake_redis = _FakeRedis()
     fake_redis.values = {
         "test:output-subscription:v1:conv_1": "one",
-        "test:output-subscription:v1:conv_2": "two",
+        "test:output-subscription:v2:conv_2:new-definition": "two",
         "test:source-nodes:v1:src_1": '[{"name":"one"}]',
         "test:other:key": "keep",
     }

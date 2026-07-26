@@ -23,11 +23,6 @@ def create_app(config_override=None):
     Session_ext.init_app(app)
     init_db(app)
 
-    # Keep untouched built-in defaults current while preserving administrator
-    # edits and all user-created rules.
-    from .services.setup_service import upgrade_system_defaults
-    upgrade_system_defaults()
-
     # Register blueprints
     _register_blueprints(app)
 
