@@ -188,10 +188,12 @@ rules:
   - IP-CIDR,224.0.0.0/4,🏠 私有网络,no-resolve
   - IP-CIDR,240.0.0.0/4,🏠 私有网络,no-resolve
 
-  # 广告和跟踪默认拦截；Cloudflare Insights 必须先于 Cloudflare 命中。
-  - DOMAIN-SUFFIX,cloudflareinsights.com,🕵️ 跟踪统计
+  # 广告默认拦截。
   - RULE-SET,ads-domain,🛑 广告服务
-  - RULE-SET,tracker-domain,🕵️ 跟踪统计
+
+  # 跟踪统计默认拦截；Cloudflare Insights 必须先于 Cloudflare 命中。
+  # - DOMAIN-SUFFIX,cloudflareinsights.com,🕵️ 跟踪统计
+  # - RULE-SET,tracker-domain,🕵️ 跟踪统计
 
   # 下载与更新先于 Apple、Microsoft 和游戏平台。
   - DOMAIN-SUFFIX,steamcontent.com,⬇️ 下载与更新
